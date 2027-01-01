@@ -71,26 +71,28 @@ const CLOSE_UP_MM = 8
 
 /**
  * A trace for KiCad: 1 where its reference plane is missing, TRACE_WHOLE where it is whole, with a ring at each break. All its
- * layers are drawn together. Null without tracks.
+ * layers are drawn together. Null without tracks. `mark`: 1 on these pieces instead, with one ring.
  */
-export function kicadTraceMapOf(r: Pick<TraceResult, 'drawing' | 'breaks'>, sha256: string): KicadMap | null {
+export function kicadTraceMapOf(r: Pick<TraceResult, 'drawing' | 'breaks'>, sha256: string, mark?: { pieces: number[]; at_mm: [number, number] }): KicadMap | null {
   if (!r.drawing.length) return null
+  const marked = mark && new Set(mark.pieces)
   const reach = (k: 0 | 1, sign: 1 | -1) => r.drawing.reduce((v, p) => Math.max(v, sign * p[k] + p[4] / 2, sign * p[k + 2] + p[4] / 2), -Infinity)
   const x0 = -reach(0, -1) - TRACE_EDGE_MM, y0 = -reach(1, -1) - TRACE_EDGE_MM, w = reach(0, 1) + TRACE_EDGE_MM - x0, h = reach(1, 1) + TRACE_EDGE_MM - y0
   const h_mm = Math.max(0.05, Math.max(w, h) / TRACE_CELLS), nx = Math.ceil(w / h_mm), ny = Math.ceil(h / h_mm)
   const v = new Float32Array(nx * ny).fill(NaN)
-  for (const [ax, ay, bx, by, width, , broken] of r.drawing) {
+  for (const [n, [ax, ay, bx, by, width, , broken]] of r.drawing.entries()) {
+    const red = marked ? marked.has(n) : !!broken
     const half = Math.max(width / 2, h_mm), dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy
     const cell = (c: number, o: number, n: number) => Math.min(n - 1, Math.max(0, Math.floor((c - o) / h_mm)))
     for (let j = cell(Math.min(ay, by) - half, y0, ny); j <= cell(Math.max(ay, by) + half, y0, ny); j++) {
       for (let i = cell(Math.min(ax, bx) - half, x0, nx); i <= cell(Math.max(ax, bx) + half, x0, nx); i++) {
         const x = x0 + (i + 0.5) * h_mm - ax, y = y0 + (j + 0.5) * h_mm - ay, t = l2 ? Math.min(1, Math.max(0, (x * dx + y * dy) / l2)) : 0
         // a break is drawn over whole trace, never under it
-        if (Math.hypot(x - t * dx, y - t * dy) <= half && v[j * nx + i] !== 1) v[j * nx + i] = broken ? 1 : TRACE_WHOLE
+        if (Math.hypot(x - t * dx, y - t * dy) <= half && v[j * nx + i] !== 1) v[j * nx + i] = red ? 1 : TRACE_WHOLE
       }
     }
   }
-  return { x0_mm: x0, y0_mm: y0, h_mm, nx, ny, values: encodeF32(v), top: 1, sha256, rings_mm: r.breaks.map((b) => b.at_mm) }
+  return { x0_mm: x0, y0_mm: y0, h_mm, nx, ny, values: encodeF32(v), top: 1, sha256, rings_mm: mark ? [mark.at_mm] : r.breaks.map((b) => b.at_mm) }
 }
 const TRACE_WHOLE = 0.15, TRACE_CELLS = 1500, TRACE_EDGE_MM = 1
 

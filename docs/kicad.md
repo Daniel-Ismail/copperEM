@@ -102,12 +102,24 @@ saved or not, and shows:
   layers back. The return current of a fast signal runs straight under the trace. Where the plane is missing it has to go around, which
   adds inductance, crosstalk and radiation.
 
-Without a target the values are shown and not judged: CopperEM does not guess the impedance you want. Set targets in the full window
+- **Crosstalk**: the traces that disturb this one, the strongest first, in % of their voltage swing. Without a rise time each value is
+  the most any edge can cause, with the edge that reaches it. Enter the **Neighbour's rise time** for the near and the far end at that
+  speed. Click a neighbour to see in dark red where it runs beside the trace.
+- **Noise emission**: the loop area between the trace and its plane, how much of the trace is shielded between two planes, and the
+  detour of the return current around each break. Enter the signal's **voltage swing**, **rise time** and **frequency** for an estimate
+  of the field against the CISPR 32 Class B limit.
+
+**The emission estimate is no EMC pass or fail.** Over the limit, this trace needs work. Less than 20 dB under it, the trace cannot be
+ruled out, because a line that is not matched radiates more. Further under, its own loop is unlikely to be the problem, but cables,
+connectors, chips, vias and power planes are not included, and cables often radiate most. The values you enter belong to the net and
+are kept until CopperEM is closed.
+
+Without a target the impedance is shown and not judged: CopperEM does not guess the impedance you want. Set targets in the full window
 under **Set up signal integrity**, and the Signal page holds the trace against them. A live board is never signed off: save it and run
 the signal integrity check on the file for that.
 
 The first trace on a large board takes about 20 s, most of it to read the board and its copper. The next ones take a few seconds until
-the board changes. Losses, crosstalk, connectors and the shape of bends and vias are not in the calculation.
+the board changes. Losses, connectors and the shape of bends and vias are not in the calculation.
 
 ## Open in CopperEM
 

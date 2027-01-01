@@ -58,7 +58,7 @@ export function pickPiece(r: SiResult, net: string, at?: { x: number; y: number;
 export const siFindings = (s: { siRun: SiRunState }): Finding[] => s.siRun.result?.findings ?? []
 
 const STEP: Record<SiProgress['step'], string> = {
-  copper: 'Reading the copper', cuts: 'Cutting cross-sections', fields: 'Solving cross-sections', spread: 'Checking the fab variation',
+  copper: 'Reading the copper', cuts: 'Cutting cross-sections', fields: 'Solving cross-sections', spread: 'Checking the fab variation', neighbours: 'Solving its neighbours',
 }
 export const progressText = (p: SiProgress | undefined): string =>
   !p ? 'Starting…' : p.total > 1 ? `${STEP[p.step]} ${p.done}/${p.total}` : `${STEP[p.step]}…`

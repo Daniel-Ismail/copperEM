@@ -6,8 +6,9 @@ import { progressText } from '../store/si'
 import { TRACE_MAP, traceStale } from '../store/store'
 import { body, help, rowStyle } from './KicadFixes'
 import { FindingRows } from './KicadMap'
+import { CrosstalkPart, EmissionPart } from './KicadNoise'
 
-const short = (net: string) => net.split('/').pop() || net
+export const short = (net: string) => net.split('/').pop() || net
 const ohms = (lo: number, hi: number) => (hi - lo < 0.05 ? `${lo.toFixed(1)} Ω` : `${lo.toFixed(1)} to ${hi.toFixed(1)} Ω`)
 const range = (x: { z_min: number | null; z_max: number | null }) => (x.z_min === null || x.z_max === null ? null : ohms(x.z_min, x.z_max))
 
@@ -37,8 +38,10 @@ export function TracePage({ busy, linked }: { busy: boolean; linked: boolean }) 
         {(run.error || s.stale) && <button type="button" className="btn" disabled={busy || !linked} style={{ marginTop: 6 }} onClick={again}>Calculate again</button>}
         {r && <Values r={r} stale={s.stale} />}
       </section>
-      {r && <Breaks r={r} disabled={busy || !linked || s.stale} shown={s.map.layer === TRACE_MAP ? s.map.fix ?? 'whole' : null} />}
+      {r && <Breaks r={r} disabled={busy || !linked || s.stale} shown={s.map.layer === TRACE_MAP && !s.map.fix?.startsWith('beside ') ? s.map.fix ?? 'whole' : null} />}
       {s.map.note && <div role="alert" style={{ ...body, color: 'var(--warn)' }}>{s.map.note}</div>}
+      {r && <CrosstalkPart key={`x ${r.net}`} disabled={busy || !linked || s.stale} stale={s.stale} />}
+      {r && <EmissionPart key={`e ${r.net}`} r={r} stale={s.stale} />}
       {r && <Layers r={r} />}
       {r && <FindingRows findings={r.findings.filter((f) => f.severity !== 'info' && f.rule !== 'SI-PLANE')} linked={linked} />}
       {r && held.length > 0 && (
@@ -79,7 +82,7 @@ function Values({ r, stale }: { r: TraceResult; stale: boolean }) {
   )
 }
 
-function Row({ name, value, strong }: { name: string; value: string; strong?: boolean }) {
+export function Row({ name, value, strong }: { name: string; value: string; strong?: boolean }) {
   return (
     <div style={{ display: 'flex', gap: 8, lineHeight: strong ? '24px' : '18px' }}>
       <span style={{ flex: '1 1 0', color: 'var(--muted)' }}>{name}</span>

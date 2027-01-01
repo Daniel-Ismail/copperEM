@@ -71,12 +71,14 @@ from .power import Converter, TreeError, changed_parts, check_tree, fingerprint,
 from .power.detect import detect_tree, open_parts
 from .power.findings import outcome_dict, tree_dict
 from .io.kicad_pro import net_classes
+from .si.crosstalk import crosstalk
+from .si.emission import Antenna, antenna, emission
 from .si.judge import judge
 from .si.report import now, overall, render_si_report, save_signals, si_dict
 from .si.run import check_si, read_copper, run_si
 from .si.spec import SiError
 from .si.suggest import suggest_si
-from .si.trace import answer, question
+from .si.trace import answer, crosstalk_dict, emission_dict, question
 from .project import (ProjectError, RailSpec, board_ref, load_project, parse_si, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
@@ -291,6 +293,9 @@ class _SiJob:
     cancel: threading.Event
     inputs: tuple = ()  # what the calculation depends on: a run with the same reuses it and only judges again
     future: Future | None = None
+    solved: tuple | None = None  # of a clicked trace: (board, SiResult, its nets, read_copper, the pair's skew in s)
+    crosstalk: Future | None = None  # calculated when first asked for
+    antenna: Antenna | None = None
 
 
 @dataclass
@@ -415,6 +420,8 @@ class Server(Endpoint):
                 self.closed.add(bid)
                 if self.si_copper and self.si_copper[0][0] == bid:
                     self.si_copper = None
+                if self.trace_job and self.trace_job[1].board_id == bid:
+                    self.trace_job[1].solved = None
             for key in [k for k in self.returns if k[0] == bid]:
                 del self.returns[key]
         return {"closed": closed}
@@ -890,7 +897,12 @@ class Server(Endpoint):
 
         def work() -> dict:
             progress({"step": "copper", "done": 0, "total": 1})
-            d, findings = answer(b, q, run_si(b, q.spec, overrides, classes, progress, copper), item)
+            kept = []
+            res = run_si(b, q.spec, overrides, classes, progress, lambda refs: kept.append(copper(refs)) or kept[0])
+            d, findings = answer(b, q, res, item)
+            with self.boards_lock:
+                if board_id in self.boards:
+                    job.solved = (b, res, q.target.members()[0], kept[0], d["skew_ps"] and d["skew_ps"] * 1e-12)
             return {**d, "findings": [_add_items(b, f.to_dict()) for f in findings]}
 
         with self.jobs_lock:
@@ -902,13 +914,49 @@ class Server(Endpoint):
         return {"job_id": job_id}
 
     def m_si_trace_result(self, params: dict) -> dict:
+        return self._trace_job(params).future.result()
+
+    def m_si_crosstalk(self, params: dict) -> dict:
+        """What the neighbours of the clicked trace couple into it. rise_ps, when known, is the neighbours' rise time."""
+        job, rise = self._trace_job(params), _positive(params, "rise_ps")
+        job.future.result()
+
+        def progress(p: dict) -> None:
+            if job.cancel.is_set():
+                raise RpcError(SI_CANCELLED, "another trace was asked for")
+            self.notify("si.progress", {"job_id": params["job_id"], **p})
+
+        b, res, nets, copper, _ = self._solved(job)
+        with self.jobs_lock:
+            if job.crosstalk is None:
+                job.crosstalk = self.job_pool.submit(crosstalk, b, res, nets, *copper, progress)
+        return crosstalk_dict(job.crosstalk.result(), rise and rise * 1e-12)
+
+    def m_si_emission(self, params: dict) -> dict:
+        """What the clicked trace radiates by itself: its loop, and with the signal's three values an estimate of the field."""
+        job = self._trace_job(params)
+        given = [_positive(params, k) for k in ("swing_v", "rise_ps", "freq_mhz")]
+        job.future.result()
+        if job.antenna is None:
+            b, res, nets, copper, skew = self._solved(job)
+            job.antenna = antenna(b, res, nets, copper[0], skew)
+        a = job.antenna
+        return emission_dict(a, emission(a, given[0], given[1] * 1e-12, given[2] * 1e6) if all(given) else None)
+
+    @staticmethod
+    def _solved(job: _SiJob) -> tuple:
+        if (kept := job.solved) is None:
+            raise RpcError(RESULT_GONE, "the board of this trace is closed: calculate the trace again")
+        return kept
+
+    def _trace_job(self, params: dict) -> _SiJob:
         job_id = _need(params, "job_id")
         with self.jobs_lock:
             kept, gone = self.trace_job, job_id in self.gone
         if kept is None or kept[0] != job_id:
             raise RpcError(SI_CANCELLED, "another trace was asked for") if gone \
                 else RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        return kept[1].future.result()
+        return kept[1]
 
     def _keep_latest_si(self, job_id: str) -> None:
         """After a run that worked: drop the finished runs of this board, and of closed boards, before it."""
@@ -2186,6 +2234,16 @@ def _items_near(b: Board, f: Fix) -> list[str]:
             return on[:20]
     vias = [v for v in b.vias if v.net == f.net]
     return [min(vias, key=lambda v: math.dist(v.center, f.at)).uuid] if vias else []
+
+
+def _positive(params: dict, key: str) -> float | None:
+    """A number above 0, or None when it is not given."""
+    v = params.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        raise RpcError(INVALID_PARAMS, f"{key} must be a number above 0")
+    return float(v)
 
 
 def _netclasses(params: dict) -> dict[str, str]:

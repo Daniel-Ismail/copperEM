@@ -15,7 +15,7 @@ test.use({ viewport: { width: 420, height: 720 }, deviceScaleFactor: 2 })
 const KRIA = fileURLToPath(new URL('../../examples/kria-k26/', import.meta.url))
 const SHOTS = fileURLToPath(new URL('../test-results/shots/', import.meta.url))
 const py = process.env.EMSOLVER_PY || path.join(KRIA, '..', '..', '.venv', 'bin', 'python')
-const PAIR = '/USB/USB3_TX_C_P', SINGLE = '/SD 3.0 card/SD_CMD'
+const PAIR = '/USB/USB3_TX_C_P', SINGLE = '/SD 3.0 card/SD_CMD', BUS = '/Ethernet/MIO64'
 interface Maps { images: number; visible: number; layers: number }
 
 let dir = '', rigProc: ChildProcess | undefined, rig: Rig
@@ -75,7 +75,31 @@ test('a trace clicked in KiCad shows its impedance, delay and broken plane', asy
   expect(await reads()).toBe(1)
   await shot(page, 'kicad-trace-single')
 
-  // 4. an edit in KiCad: the values are out of date, and are read again on request
+  // 4. a bus line among its neighbours: crosstalk, one of them on the layout, and an estimate of the emission
+  await helper('select-track', rig.socket, BUS)
+  const crosstalk = page.getByRole('region', { name: 'Crosstalk' }), emission = page.getByRole('region', { name: 'Noise emission' })
+  await expect(crosstalk.getByRole('button', { name: /MIO65.*up to/ })).toBeVisible({ timeout: 120_000 })
+  await crosstalk.getByRole('textbox', { name: 'Neighbour’s rise time' }).fill('1')
+  await crosstalk.getByRole('textbox', { name: 'Neighbour’s rise time' }).press('Enter')
+  await expect(crosstalk.getByRole('button', { name: /MIO65.*Near end/ })).toBeVisible({ timeout: 30_000 })
+  await crosstalk.getByRole('button', { name: /MIO65/ }).click()
+  await expect.poll(() => state(page, (s) => s.kicadMap.fix as string | undefined), { timeout: 60_000 }).toContain('MIO65')
+  await page.waitForTimeout(3_000)
+  await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-crosstalk.png'))
+  await crosstalk.scrollIntoViewIfNeeded()
+  await shot(page, 'kicad-trace-crosstalk')
+  for (const [name, v] of [['Voltage swing', '1.8'], ['Rise time', '1'], ['Frequency', '125']] as const) {
+    await emission.getByRole('textbox', { name, exact: true }).fill(v)
+    await emission.getByRole('textbox', { name, exact: true }).press('Enter')
+  }
+  await expect(emission.getByRole('group', { name: 'Estimate' })).toContainText('the Class B limit', { timeout: 30_000 })
+  await emission.scrollIntoViewIfNeeded()
+  await shot(page, 'kicad-trace-emission')
+  await crosstalk.getByRole('button', { name: 'Clear' }).click()
+  await expect.poll(maps, { timeout: 30_000 }).toEqual(before)
+  expect(await reads()).toBe(1)
+
+  // 5. an edit in KiCad: the values are out of date, and are read again on request
   await helper('move-track', rig.socket)
   await expect(signal).toContainText('Out of date', { timeout: 30_000 })
   await signal.getByRole('button', { name: 'Calculate again' }).click()

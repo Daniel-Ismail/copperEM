@@ -116,3 +116,40 @@ def test_a_trace_over_no_plane_at_all():
     assert r["z_min"] is None and r["breaks"]
 
 
+def beside():
+    return board([pad("U1", 0, 0), pad("U2", 20, 0)], [track(0, 0, 20, 0), track(0, 0.3, 20, 0.3, net="B")])
+
+
+def test_crosstalk_and_emission_of_the_clicked_trace():
+    with InProc() as srv:
+        srv.boards["x"] = beside()
+        job = srv.m_si_trace({"board_id": "x", "net": "A"})
+        x = srv.m_si_crosstalk(job)
+        n, = x["neighbours"]
+        assert n["nets"] == ["B"] and 4 < n["near_pct"] < 8 and n["far_pct"] is None and n["gap_mm"] == pytest.approx(0.15, abs=1e-3)
+        drawn = srv.m_si_trace_result(job)["drawing"]
+        assert n["pieces"] and max(n["pieces"]) < len(drawn) and x["left_out_mm"] == x["crowded_mm"] == 0
+        slow, = srv.m_si_crosstalk({**job, "rise_ps": 1000})["neighbours"]
+        assert slow["near_pct"] < n["near_pct"] and slow["far_pct"] > 0
+        bare = srv.m_si_emission(job)
+        assert bare["estimate"] is None and bare["why_not"] is None and bare["loop_mm2"] == pytest.approx(1.95, abs=0.05)
+        e = srv.m_si_emission({**job, "swing_v": 3.3, "rise_ps": 1000, "freq_mhz": 100})["estimate"]
+        assert e["status"] == "close" and e["limit_dbuv"] == 30 and e["distance_m"] == 10 and -10 < e["over_db"] < 0
+        assert srv.m_si_emission({**job, "swing_v": 33, "rise_ps": 1000, "freq_mhz": 100})["estimate"]["status"] == "over"
+        assert srv.m_si_emission({**job, "swing_v": 3.3, "rise_ps": 10, "freq_mhz": 9000})["why_not"] == "no_harmonic"
+        with pytest.raises(RpcError, match="swing_v"):
+            srv.m_si_emission({**job, "swing_v": "3.3"})
+        srv.m_board_close({"board_id": "x"})
+        with pytest.raises(RpcError, match="closed"):
+            srv.m_si_crosstalk(job)
+        with pytest.raises(RpcError, match="unknown"):
+            srv.m_si_emission({"job_id": "nope"})
+
+
+def test_over_a_cut_plane_no_field_is_given():
+    with InProc() as srv:
+        srv.boards["x"] = split()
+        job = srv.m_si_trace({"board_id": "x", "net": "A"})
+        e = srv.m_si_emission({**job, "swing_v": 3.3, "rise_ps": 1000, "freq_mhz": 100})
+        assert e["estimate"] is None and e["why_not"] == "cut" and e["breaks"][0]["loop_mm2"] is None and e["breaks"][0]["why"]
+        assert srv.m_si_crosstalk(job)["left_out_mm"] == pytest.approx(2, abs=0.1)
