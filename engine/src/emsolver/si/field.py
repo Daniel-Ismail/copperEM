@@ -49,7 +49,7 @@ class Coat:
 
 @dataclass(frozen=True)
 class Section:
-    signals: tuple[Rect, ...]  # one trace, or the two of a pair
+    signals: tuple[Rect, ...]  # one trace, the two of a pair, or a trace and its neighbours
     refs: tuple[Rect, ...]  # copper at 0 V
     slabs: tuple[tuple[float, float, float], ...]  # (z0, z1, eps_r); air elsewhere
     x: tuple[float, float]  # the domain
@@ -79,7 +79,7 @@ class Solved:
     unknowns: int
 
     def single(self, k: int = 0) -> Line:
-        """Signal k with the other one, if any, floating (a quiet neighbour carries no net charge)."""
+        """Signal k with the others, if any, floating (a quiet neighbour carries no net charge)."""
         return _line(_floating(self.c, k), _floating(self.c_air, k))
 
     def differential(self) -> Line:
@@ -87,7 +87,8 @@ class Solved:
         return _line(_balanced(self.c), _balanced(self.c_air))
 
     def lines(self) -> list[Line]:
-        return [self.single(0)] if len(self.c) == 1 else [self.single(0), self.single(1), self.differential()]
+        n = len(self.c)
+        return [self.single(0), self.single(1), self.differential()] if n == 2 else [self.single(k) for k in range(n)]
 
     def inductance(self) -> np.ndarray:
         """H/m, of the current on the copper's surface: the inverse of the capacitance in air."""
@@ -101,6 +102,8 @@ def _line(c: float, c_air: float) -> Line:
 def _floating(c: np.ndarray, k: int) -> float:
     if len(c) == 1:
         return float(c[0, 0])
+    if len(c) > 2:
+        return float(1 / np.linalg.inv(c)[k, k])
     o = 1 - k
     return float(c[k, k] - c[k, o] * c[o, k] / c[o, o])
 
@@ -165,7 +168,8 @@ def _grid(s: Section) -> tuple[np.ndarray, np.ndarray]:
     tr = s.signals
     t = [r.z1 - r.z0 for r in tr if r.z1 > r.z0]
     gaps = [d for r in tr for q in s.refs for d in (r.z0 - q.z1, q.z0 - r.z1) if d > 0]
-    near = min([min(r.x1 - r.x0 for r in tr), *t, *gaps, *([tr[1].x0 - tr[0].x1] if len(tr) == 2 else [])])
+    apart = [q.x0 - r.x1 for r in tr for q in tr if q is not r and q.x0 >= r.x1 and q.z0 < r.z1 + 1e-9 and r.z0 < q.z1 + 1e-9]
+    near = min([min(r.x1 - r.x0 for r in tr), *t, *gaps, *apart])
     base = min([near / CELLS, *(c.t / COAT_CELLS for c in s.coats)])
     xs, zs = {s.x[0], s.x[1]}, {s.z[0], s.z[1]}
     fine_x, fine_z = set(), set()

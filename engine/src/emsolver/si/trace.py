@@ -5,6 +5,7 @@ A target of the project judges it. Without one the values are only shown: no imp
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 import shapely
@@ -14,7 +15,9 @@ from ..arcs import arc_points
 from ..classify import classify
 from ..findings import MM, Finding
 from ..model import Board
+from .crosstalk import Crosstalk
 from .cuts import reference_nets
+from .emission import CLOSE_DB, Antenna, Level
 from .judge import PS, Verdict, judge
 from .run import Piece, SiResult, _chains, check_si
 from .spec import SiError, SiSpec, Target
@@ -126,3 +129,35 @@ def _here(board: Board, net: str, item: str, pieces: list[Piece], diff: bool) ->
     return {"layer": t.layer, "width_mm": _r(t.width * MM), "length_mm": _r(line.length * MM), "z_min": _r(min(z, default=None), 2),
             "z_max": _r(max(z, default=None), 2),
             "delay_ps": _r(sum(p.delay for p in on) * PS, 3), "broken_mm": _r(sum(p.length for p in on if p.broken) * MM)}
+
+
+def crosstalk_dict(x: Crosstalk, rise: float | None) -> dict:
+    """Shares in per cent of the neighbour's swing (of a pair: on each wire), the strongest first."""
+    rows = sorted(x.neighbours, key=lambda n: -max(n.near_at(rise), n.far_at(rise))) if rise else x.neighbours
+    return {
+        "rise_ps": _r(rise and rise * PS, 3),
+        "neighbours": [{
+            "nets": list(n.nets), "layers": n.layers, "gap_mm": _r(n.gap * MM), "length_mm": _r(n.length * MM),
+            "near_pct": _r(100 * float(n.near_at(rise)), 3), "far_pct": _r(100 * float(n.far_at(rise)), 3) if rise else None,
+            "full_rise_ps": _r(float(n.full_rise) * PS, 2), "at_mm": [_r(v * MM) for v in n.at], "pieces": n.pieces,
+        } for n in rows],
+        "left_out_mm": _r(x.left_out * MM), "crowded_mm": _r(x.crowded * MM), "rough": x.rough,
+    }
+
+
+def emission_dict(a: Antenna, levels: list[Level] | None) -> dict:
+    """levels: None when the signal's values are not known. An estimate under the limit is never called a pass."""
+    worst = max(levels or [], key=lambda v: v.over, default=None)
+    if worst is None or not math.isfinite(worst.field):
+        estimate = None
+    else:
+        estimate = {"status": "over" if worst.over > 0 else "close" if worst.over > -CLOSE_DB else "below",
+                    "f_mhz": _r(worst.f / 1e6, 3), "field_dbuv": _r(worst.field, 1), "limit_dbuv": worst.limit,
+                    "distance_m": worst.distance, "over_db": _r(worst.over, 1), "detour_share": _r(worst.detour_share, 3)}
+    why = None
+    if levels is not None and estimate is None:
+        why = "cut" if not a.closed else "no_plane" if a.z is None else "shielded" if levels else "no_harmonic"
+    return {"exposed_mm": _r(a.exposed * MM), "shielded_mm": _r(a.shielded * MM), "loop_mm2": _r(a.area * MM ** 2),
+            "breaks": [{"at_mm": [_r(v * MM) for v in d.at], "loop_mm2": None if d.area is None else _r(d.area * MM ** 2),
+                        "why": d.why} for d in a.detours],
+            "estimate": estimate, "why_not": why}

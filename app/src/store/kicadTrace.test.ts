@@ -12,6 +12,7 @@ const result = (net: string) => ({
   breaks: [{ net, layer: 'F.Cu', at_mm: [15, 0], length_mm: 2, accepted: null }], held: [], findings: [], board_layers: ['F.Cu', 'B.Cu'],
   drawing: [[0, 0, 14, 0, 0.2, 0, 0], [14, 0, 16, 0, 0.2, 0, 1], [16, 0, 30, 0, 0.2, 0, 0]],
 })
+const crosstalk = (p: any) => ({ rise_ps: p.rise_ps ?? null, left_out_mm: 0, crowded_mm: 0, rough: false, neighbours: [{ nets: ['B'], layers: ['F.Cu'], gap_mm: 0.1, length_mm: 14, near_pct: 5, far_pct: null, full_rise_ps: 9, at_mm: [20, 0], pieces: [2] }] })
 let client: FakeClient, link: FakeLink, s: ReturnType<typeof createAppStore>, sha: string
 const flush = () => new Promise((r) => setTimeout(r, 10))
 const calls = (m: string) => client.calls.filter((c: any) => c.method === m).map((c: any) => c.params)
@@ -28,6 +29,8 @@ beforeEach(async () => {
   client.on('board.compare_stackup', { same: true, differences: [] })
   client.on('si.trace', (_p: any, n: number) => ({ job_id: `t${n}` }))
   client.on('si.trace_result', (p: any) => result(calls('si.trace')[Number(p.job_id.slice(1)) - 1]?.net ?? 'A'))
+  client.on('si.crosstalk', (p: any) => crosstalk(p))
+  client.on('si.emission', (p: any) => ({ loop_mm2: 1, breaks: [], estimate: null, why_not: null, given: p }))
   link.on('link.snapshot', () => ({ path: `/tmp/snap/${sha[0]}.kicad_pcb.zst`, sha256: sha, bytes: 1, ms: 1 }))
   link.on('link.board_hash', () => ({ sha256: sha, ms: 1, fresh: true }))
   link.on('link.netclasses', { classes: {} })
@@ -118,4 +121,43 @@ test('what the engine refuses is said, and the next click works', async () => {
   client.on('si.trace', { job_id: 't2' })
   await click(track('A', 'u1'))
   expect(s.getState().traceRun).toMatchObject({ busy: false, pick: { net: 'A' }, result: { net: 'A' } })
+})
+
+test('crosstalk and emission follow the result; values entered belong to the net and ask again', async () => {
+  s.getState().setTraceOn(true)
+  await click(track('A', 'u1'))
+  expect(calls('si.crosstalk')).toEqual([{ job_id: 't1' }])
+  expect(s.getState().traceRun).toMatchObject({ crosstalk: { busy: false, result: { neighbours: [{ nets: ['B'] }] } }, emission: { busy: false, result: { loop_mm2: 1 } } })
+  await s.getState().setNoiseInputs({ neighbour_rise_ps: 500 })
+  expect(calls('si.crosstalk').at(-1)).toEqual({ job_id: 't1', rise_ps: 500 })
+  expect(calls('si.emission')).toHaveLength(1)
+  await s.getState().setNoiseInputs({ swing_v: 3.3 })
+  expect(calls('si.emission').at(-1)).toEqual({ job_id: 't1', swing_v: 3.3 })
+  await click(track('B', 'u2'))
+  expect(calls('si.crosstalk').at(-1)).toEqual({ job_id: 't2' })
+  await click(track('A', 'u1'))
+  expect(calls('si.emission').at(-1)).toEqual({ job_id: 't3', swing_v: 3.3 })
+})
+
+test('the crosstalk of an earlier trace is dropped', async () => {
+  let first!: (v: unknown) => void
+  client.on('si.crosstalk', (p: any) => (p.job_id === 't1' ? new Promise((r) => { first = r }) : { ...crosstalk(p), left_out_mm: 7 }))
+  s.getState().setTraceOn(true)
+  await click(track('A', 'u1'))
+  await click(track('B', 'u2'))
+  first(crosstalk({})); await flush()
+  expect(s.getState().traceRun).toMatchObject({ result: { net: 'B' }, crosstalk: { busy: false, result: { left_out_mm: 7 } } })
+})
+
+test('a neighbour on the layout marks where it runs beside the trace', async () => {
+  s.getState().setTraceOn(true)
+  await click(track('A', 'u1'))
+  await s.getState().showNeighbour(0)
+  const m = link.sent.filter((x) => x.method === 'link.map.show').at(-1)!.params as any
+  expect(m.rings_mm).toEqual([[20, 0]])
+  const v = decodeF32(m.values, m.nx * m.ny), at = (x: number) => v[Math.floor(-m.y0_mm / m.h_mm) * m.nx + Math.floor((x - m.x0_mm) / m.h_mm)]
+  expect([at(5), at(15), at(25)].map((x) => +x.toFixed(2))).toEqual([0.15, 0.15, 1])
+  expect(s.getState().kicadMap).toMatchObject({ layer: TRACE_MAP, fix: 'beside B' })
+  await s.getState().setNoiseInputs({ neighbour_rise_ps: 100 }); await flush()
+  expect(s.getState().kicadMap.layer).toBeNull()
 })

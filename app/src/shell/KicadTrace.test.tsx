@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import { FakeClient } from '../store/fakeClient'
 import { StoreProvider } from '../store/context'
@@ -13,11 +13,11 @@ const base = {
   path: { from: 'U1.1', to: 'U2.3', delay_ps: 132.44, length_mm: 20.1 }, skew_ps: null, skew_limit_ps: null, breaks: [], held: [], findings: [], drawing: [[0, 0, 1, 0, 0.1, 0, 0]], board_layers: ['F.Cu'],
 }
 function show(result: Record<string, unknown> | null, run: Record<string, unknown> = {}) {
-  const store = createAppStore(new FakeClient().asClient(), platform), showTrace = vi.fn(async () => {}), geometry = {}
-  store.setState({ showTrace, geometry, project: { board: {}, overrides: {}, rails: [] }, ...(result ? { traceRun: { busy: false, forGeometry: geometry, forOverrides: undefined, live: { sha256: 'x', stale: false }, result: { ...base, ...result }, ...run } } : {}) } as any)
+  const store = createAppStore(new FakeClient().asClient(), platform), showTrace = vi.fn(async () => {}), showNeighbour = vi.fn(async () => {}), setNoiseInputs = vi.fn(async () => {}), geometry = {}
+  store.setState({ showTrace, showNeighbour, setNoiseInputs, geometry, project: { board: {}, overrides: {}, rails: [] }, ...(result ? { traceRun: { busy: false, forGeometry: geometry, forOverrides: undefined, live: { sha256: 'x', stale: false }, result: { ...base, ...result }, ...run } } : {}) } as any)
   store.setState((s) => ({ traceRun: { ...s.traceRun, forOverrides: s.project!.overrides } }))
   render(<StoreProvider store={store}><TracePage busy={false} linked /></StoreProvider>)
-  return { showTrace, text: () => document.body.textContent ?? '' }
+  return { store, showTrace, showNeighbour, setNoiseInputs, text: () => document.body.textContent ?? '' }
 }
 
 test('before a click it says what to do', () => {
@@ -48,4 +48,46 @@ test('out of date says so and draws nothing', () => {
   expect(text()).toContain('Out of date')
   expect((screen.getByRole('button', { name: 'Show the whole trace' }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByRole('button', { name: 'Calculate again' })).toBeTruthy()
+})
+
+const near = (net: string, near_pct: number, far_pct: number | null = null) => ({ nets: [net], layers: ['F.Cu'], gap_mm: 0.15, length_mm: 12, near_pct, far_pct, full_rise_ps: 223, at_mm: [1, 0], pieces: [0] })
+const crosstalk = (neighbours: unknown[], more = {}) => ({ busy: false, result: { rise_ps: null, neighbours, left_out_mm: 0, crowded_mm: 0, rough: false, ...more } })
+const estimate = (status: string, over_db: number) => ({ status, over_db, f_mhz: 200, field_dbuv: 30 + over_db, limit_dbuv: 30, distance_m: 10, detour_share: 0 })
+const emission = (x: Record<string, unknown> = {}) => ({ busy: false, result: { exposed_mm: 20, shielded_mm: 0, loop_mm2: 2, breaks: [], estimate: null, why_not: null, ...x } })
+const ALL = { swing_v: 3.3, rise_ps: 1000, freq_mhz: 100 }
+
+test('the neighbours are listed with what they couple, and shown on the layout', () => {
+  const { text, showNeighbour } = show({}, { crosstalk: crosstalk([near('/CLK', 5.98), near('/X', 0.02)], { left_out_mm: 2 }) })
+  for (const t of ['CLKup to 6.0 %', '0.15 mm away on F.Cu, beside it for 12.0 mm', 'edges of 223 ps or faster', '1 more, weaker', 'Not calculated over 2.00 mm']) expect(text()).toContain(t)
+  fireEvent.click(screen.getByRole('button', { name: /CLK/ }))
+  expect(showNeighbour).toHaveBeenCalledWith(0)
+})
+
+test('with the rise time both ends are given', () => {
+  expect(show({}, { crosstalk: crosstalk([near('/CLK', 1.2, 2.5)]) }).text()).toContain('CLK2.5 %0.15 mm away on F.Cu, beside it for 12.0 mm. Near end 1.2 %, far end 2.5 %.')
+})
+
+test('the emission needs the signal’s values, and never says pass', () => {
+  const { store, text, setNoiseInputs } = show({}, { emission: emission() })
+  expect(text()).toContain('Loop area, trace to plane2.00 mm²')
+  expect(text()).toContain('Enter all three')
+  const rise = screen.getByLabelText('Rise time')
+  fireEvent.change(rise, { target: { value: '-1' } }); fireEvent.blur(rise)
+  expect(setNoiseInputs).not.toHaveBeenCalled()
+  fireEvent.change(rise, { target: { value: '1,5' } }); fireEvent.blur(rise)
+  expect(setNoiseInputs).toHaveBeenCalledWith({ rise_ps: 1500 })
+  for (const [status, db, says] of [['over', 12.4, 'About 12 dB over'], ['close', -8, 'Too close to rule'], ['below', -35, 'unlikely to be the problem']] as const) {
+    act(() => store.setState((s) => ({ noiseInputs: { '/USB/D_P': ALL }, traceRun: { ...s.traceRun, emission: emission({ estimate: estimate(status, db) }) as any } })))
+    expect(text()).toContain(says)
+    expect(text()).toContain('not an EMC pass or fail')
+    expect(text()).not.toMatch(/passes|compliant/i)
+  }
+})
+
+test('over a plane cut in two there is no number', () => {
+  const { store, text } = show({}, { emission: emission({ breaks: [{ at_mm: [1, 1], loop_mm2: null, why: 'GND on In1.Cu has no way around the break' }], why_not: 'cut' }) })
+  act(() => store.setState({ noiseInputs: { '/USB/D_P': ALL } }))
+  expect(text()).toContain('Break 1: GND on In1.Cu has no way around the break.')
+  expect(text()).toContain('No estimate')
+  expect(text()).not.toContain('dB')
 })

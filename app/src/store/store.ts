@@ -4,7 +4,7 @@ import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3
 import type {
   CapResult, Finding, FixResult,
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning, SiProgress, TraceResult,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning, SiProgress, TraceResult, Crosstalk, Emission, NoiseInputs,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
@@ -301,6 +301,12 @@ export interface AppState extends FullwaveActions {
   checkTrace(): Promise<void>
   /** The calculated trace in KiCad, dark red where its reference plane is missing; `at`: a close-up of that break. */
   showTrace(at?: number): Promise<void>
+  /** The same, dark red where neighbour `k` of the crosstalk list runs beside it. */
+  showNeighbour(k: number): Promise<void>
+  /** Per net, for this session only. */
+  noiseInputs: Record<string, NoiseInputs>
+  /** Enters values for the calculated net (undefined: takes one back) and calculates what depends on them. */
+  setNoiseInputs(patch: NoiseInputs): Promise<void>
   /** The runs of the small window, for the comparison before and after a change. */
   runHistory: RunHistory
   keepRun(of: string, on: boolean): void
@@ -482,6 +488,10 @@ export interface TraceRunState {
   /** what the result belongs to */
   forGeometry?: AppState['geometry']; forSi?: SiSpec; forOverrides?: Record<string, NetClass>
   live?: LiveProvenance; stale?: boolean
+  /** the engine's job of the result, and what was asked of it afterwards */
+  jobId?: string
+  crosstalk?: { busy: boolean; result?: Crosstalk; error?: string }
+  emission?: { busy: boolean; result?: Emission; error?: string }
 }
 /** The board, the signal settings or the net classes changed since the trace was calculated. */
 export const traceStale = (s: Pick<AppState, 'traceRun' | 'geometry' | 'project'>): boolean => {
@@ -1356,6 +1366,45 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const kicadReady = (): LinkClient | null => (get().link.state === 'linked' ? linkClient : null)
     /** Works out suggestions for the job `forJob` (`fix.*` or `cap.*`) into `slot`. They are dropped when another job is asked for. */
     let traceSeq = 0 // the newest trace asked for: an older one's answer is dropped
+    /** Asks the trace's job for its crosstalk or its emission; the newest question of each kind counts. */
+    const noiseSeq = { crosstalk: 0, emission: 0 }
+    const noise = async (kind: 'crosstalk' | 'emission') => {
+      const c = client, { result, jobId } = get().traceRun, seq = ++noiseSeq[kind]
+      if (!result || !jobId) return
+      const mine = () => get().traceRun.result === result && noiseSeq[kind] === seq
+      const put = (x: TraceRunState['crosstalk'] & TraceRunState['emission']) => { if (mine()) set(s => ({ traceRun: { ...s.traceRun, [kind]: x } })) }
+      const v = get().noiseInputs[result.net] ?? {}
+      put({ busy: true, result: get().traceRun[kind]?.result as never })
+      if (kind === 'crosstalk') set(s => ({ traceRun: { ...s.traceRun, progress: undefined } }))
+      // a drawing of a neighbour belongs to the list it was picked from: another rise time can sort it differently
+      if (kind === 'crosstalk' && get().kicadMap.layer === TRACE_MAP && get().kicadMap.fix?.startsWith('beside ')) void get().clearKicadMap()
+      const off = kind === 'crosstalk' ? c.onNotify('si.progress', pr => { if (mine() && pr.job_id === jobId) set(s => ({ traceRun: { ...s.traceRun, progress: pr } })) }) : undefined
+      try {
+        const got = await call<Crosstalk | Emission>(() => kind === 'crosstalk'
+          ? c.call('si.crosstalk', { job_id: jobId, ...(v.neighbour_rise_ps ? { rise_ps: v.neighbour_rise_ps } : {}) })
+          : c.call('si.emission', { job_id: jobId, ...(v.swing_v ? { swing_v: v.swing_v } : {}), ...(v.rise_ps ? { rise_ps: v.rise_ps } : {}), ...(v.freq_mhz ? { freq_mhz: v.freq_mhz } : {}) }))
+        put({ busy: false, result: got as never })
+      } catch (e) { put({ busy: false, error: msg(e) }) } finally { off?.() }
+    }
+    const drawTrace = async (at?: number, beside?: number): Promise<void> => {
+      const c = kicadReady(), st = get(), run = st.traceRun, r = run.result
+      if (!c || !r || !run.live || traceStale(st)) return
+      const mark = beside === undefined ? undefined : run.crosstalk?.result?.neighbours[beside]
+      if (beside !== undefined && !mark) return
+      const seq = ++mapSeq, fix = at !== undefined ? `break ${at}` : mark ? `beside ${mark.nets.join(' ')}` : undefined
+      try {
+        const whole = kicadTraceMapOf(r, run.live.sha256, mark), near = whole && at !== undefined ? closeUp(whole, r.breaks[at].at_mm, BREAK_MM) : whole
+        if (!near) return
+        const { shown } = await c.showMap({ ...near, ...(at === undefined ? {} : { rings_mm: [] }), zoom: true }) // close up a ring would cover the trace
+        if (seq !== mapSeq) return
+        if (!shown) { markLiveStale(); await get().clearKicadMap(TRACE_STALE); return }
+        set({ kicadMap: { layer: TRACE_MAP, note: null, top: 1, ...(fix ? { fix } : {}) } })
+        if (get().traceRun.result !== r || traceStale(get())) await get().clearKicadMap(TRACE_STALE)
+      } catch (e) {
+        log('error', `The trace was not drawn in KiCad: ${msg(e)}`)
+        if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The trace was not drawn in KiCad: ${msg(e)}` } }))
+      }
+    }
     let reading: Promise<boolean> | null = null
     /** KiCad's board as it is now is the open one, read again only when it changed. False when it could not be read. */
     const freshBoard = (): Promise<boolean> => (reading ??= (async () => {
@@ -2303,7 +2352,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           if (!mine()) return
           // the board can have changed in KiCad while it was calculated
           const now = live && (liveStaleFlag || get().link.state !== 'linked') ? { ...live, stale: true } : live
-          set({ traceRun: { busy: false, pick, result, live: now, forGeometry: geometry, forSi: p.si, forOverrides: p.overrides } })
+          set({ traceRun: { busy: false, pick, result, live: now, forGeometry: geometry, forSi: p.si, forOverrides: p.overrides, jobId: id } })
+          void noise('crosstalk'); void noise('emission')
         } catch (e) {
           if (last()) set({ traceRun: { busy: false, pick, error: msg(e) } })
         } finally {
@@ -2311,23 +2361,18 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           if (last() && get().traceRun.busy) set({ traceRun: { busy: false, pick, error: 'The board was opened again meanwhile. Calculate the trace again.' } })
         }
       },
-      async showTrace(at) {
-        const c = kicadReady(), st = get(), run = st.traceRun, r = run.result
-        if (!c || !r || !run.live || traceStale(st)) return
-        const seq = ++mapSeq, fix = at === undefined ? undefined : `break ${at}`
-        try {
-          const whole = kicadTraceMapOf(r, run.live.sha256), near = whole && at !== undefined ? closeUp(whole, r.breaks[at].at_mm, BREAK_MM) : whole
-          if (!near) return
-          const { shown } = await c.showMap({ ...near, ...(at === undefined ? {} : { rings_mm: [] }), zoom: true }) // close up a ring would cover the trace
-          if (seq !== mapSeq) return
-          if (!shown) { markLiveStale(); await get().clearKicadMap(TRACE_STALE); return }
-          set({ kicadMap: { layer: TRACE_MAP, note: null, top: 1, ...(fix ? { fix } : {}) } })
-          if (get().traceRun.result !== r || traceStale(get())) await get().clearKicadMap(TRACE_STALE)
-        } catch (e) {
-          log('error', `The trace was not drawn in KiCad: ${msg(e)}`)
-          if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The trace was not drawn in KiCad: ${msg(e)}` } }))
-        }
+      noiseInputs: {},
+      async setNoiseInputs(patch) {
+        const net = get().traceRun.result?.net
+        if (!net) return
+        set(s => ({ noiseInputs: { ...s.noiseInputs, [net]: { ...s.noiseInputs[net], ...patch } } }))
+        await Promise.all([
+          ...('neighbour_rise_ps' in patch ? [noise('crosstalk')] : []),
+          ...('swing_v' in patch || 'rise_ps' in patch || 'freq_mhz' in patch ? [noise('emission')] : []),
+        ])
       },
+      showTrace: (at) => drawTrace(at),
+      showNeighbour: (k) => drawTrace(undefined, k),
       async showKicadMap(layer, fix) {
         const c = kicadReady(), st = get(), { dc, pdn, geometry, project: p, treeRun } = st
         const closest = [...(treeRun.result?.layers ?? [])].sort((a, b) => b.max_share - a.max_share)[0]

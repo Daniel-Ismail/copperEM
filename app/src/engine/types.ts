@@ -304,7 +304,28 @@ export interface TraceResult {
   drawing: [number, number, number, number, number, number, number][]
   board_layers: string[]
 }
-export interface SiProgress { job_id: string; step: 'copper' | 'cuts' | 'fields' | 'spread'; done: number; total: number }
+/** `si.crosstalk`: what the traces beside the clicked one couple into it, in % of their swing; the strongest first. */
+export interface Crosstalk {
+  rise_ps: number | null
+  neighbours: {
+    nets: string[]; layers: string[]; gap_mm: number; length_mm: number
+    /** at the near end; without a rise time for any edge, reached by edges of `full_rise_ps` or faster */
+    near_pct: number; far_pct: number | null; full_rise_ps: number
+    at_mm: [number, number]; pieces: number[] // indices into TraceResult.drawing
+  }[]
+  /** trace without a plane, and with more neighbours than are calculated */
+  left_out_mm: number; crowded_mm: number; rough: boolean
+}
+/** `si.emission`: the trace's own loop, and with the signal's values an estimate of its field. Never a pass. */
+export interface Emission {
+  exposed_mm: number; shielded_mm: number; loop_mm2: number
+  breaks: { at_mm: [number, number]; loop_mm2: number | null; why: string }[]
+  estimate: { status: 'over' | 'close' | 'below'; f_mhz: number; field_dbuv: number; limit_dbuv: number; distance_m: number; over_db: number; detour_share: number } | null
+  why_not: 'cut' | 'no_plane' | 'shielded' | 'no_harmonic' | null
+}
+/** What the board does not hold, per clicked net: the neighbours' rise time, and the signal's own three values. */
+export interface NoiseInputs { neighbour_rise_ps?: number; swing_v?: number; rise_ps?: number; freq_mhz?: number }
+export interface SiProgress { job_id: string; step: 'copper' | 'cuts' | 'fields' | 'spread' | 'neighbours'; done: number; total: number }
 
 // ---- the power tree (docs/rpc.md "Power tree") ----
 export type ConverterKind = 'ldo' | 'buck' | 'boost' | 'buck-boost'
@@ -886,6 +907,8 @@ export interface Methods {
     result: { job_id: string }
   }
   'si.trace_result': { params: { job_id: string }; result: TraceResult }
+  'si.crosstalk': { params: { job_id: string; rise_ps?: number }; result: Crosstalk }
+  'si.emission': { params: { job_id: string; swing_v?: number; rise_ps?: number; freq_mhz?: number }; result: Emission }
   'si.report': { params: { job_id: string; path: string; project_name?: string; data?: boolean }; result: { path: string; verdict: Verdict; data: string | null } }
   'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */

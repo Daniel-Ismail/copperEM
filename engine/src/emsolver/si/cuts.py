@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 import numpy as np
@@ -30,6 +30,7 @@ WINDOW_MIN_M = 0.3e-3
 # near it, and more coarsely far away, where the charge on the copper has died out with the square of the distance.
 STEP_SHARE = 0.06
 STEP_SHARE_SHIELDED = 0.12
+CLEAR_M = 20e-6  # least gap kept between a neighbouring signal and the reference copper beside it
 
 
 def is_ground(net: str) -> bool:
@@ -191,14 +192,28 @@ class Cutter:
                 partner: tuple[float, float] | None = None) -> tuple[Section, int]:
         """The section of a trace of this width at 0 on layer i. partner: (offset of its centre, width) of a pair's other
         half on the same layer. Also returns which of the section's signals is the trace at 0."""
-        hits = [r.distance for r in self.refs_at(i, across)]
-        any_ = [self.gap(i, j) for j in range(len(self.names)) if j != i and across[j]]
-        h = min(hits) if hits else min(any_, default=CUT_M)
         traces = [(-width / 2, width / 2)]
         if partner:
             traces.append((partner[0] - partner[1] / 2, partner[0] + partner[1] / 2))
-        lo, hi = min(a for a, _ in traces), max(b for _, b in traces)
-        shielded = bool(partner) or len(hits) == 2
+        sec, flipped = _canonical(self._build(i, across, traces)[0])
+        return sec, int(bool(partner) and (partner[0] < 0) != flipped)
+
+    def section_among(self, i: int, across: list[list[tuple[float, float, str]]], width: float,
+                      others: list[tuple[int, float, float]]) -> tuple[Section, list[int]]:
+        """The section of a trace of this width at 0 on layer i among other signals: (layer, offset of its centre, width) of
+        each. Signal 0 is the trace; also returns the indices of the others that are in the section, in its order. The
+        flanks are upright: an etch difference is left out."""
+        sec, kept = self._build(i, across, [(-width / 2, width / 2)], others)
+        return replace(sec, etch=0.0), kept
+
+    def _build(self, i: int, across, traces: list[tuple[float, float]], others=()) -> tuple[Section, list[int]]:
+        """The section of these traces on layer i, and of other signals (layer, centre, width)."""
+        hits = [r.distance for r in self.refs_at(i, across)]
+        any_ = [self.gap(i, j) for j in range(len(self.names)) if j != i and across[j]]
+        h = min(hits) if hits else min(any_, default=CUT_M)
+        beside = [(j, c - w / 2, c + w / 2) for j, c, w in others]
+        lo, hi = min(a for a, _ in [*traces, *(o[1:] for o in beside)]), max(b for _, b in [*traces, *(o[1:] for o in beside)])
+        shielded = len(traces) > 1 or len(hits) == 2
         share = STEP_SHARE_SHIELDED if shielded else STEP_SHARE
         reach = min(max((WINDOW_SHIELDED_H if shielded else WINDOW_H) * h, WINDOW_MIN_M), CUT_M - max(-lo, hi))
         w0, w1 = lo - reach, hi + reach
@@ -223,6 +238,9 @@ class Cutter:
                 if j == i and any(a < t1 + 2e-6 and b > t0 - 2e-6 for t0, t1 in traces):
                     continue  # on the trace's own layer: only copper that is clear of the traces
                 a, b = rounded(a, self.gap(i, j)), rounded(b, self.gap(i, j))
+                for k, u, v in beside:  # rounding must not join a pour to a neighbour
+                    if k == j and a < v + CLEAR_M and b > u - CLEAR_M:
+                        a, b = (v + CLEAR_M, b) if a + b > u + v else (a, u - CLEAR_M)
                 if b - a < 10e-6:
                     continue
                 if out and a - out[-1][1] < 5e-6:
@@ -247,10 +265,11 @@ class Cutter:
         slabs = tuple(sorted((max(a, zlim[0]), min(b, zlim[1]), e) for a, b, e in self.slabs
                              if min(b, zlim[1]) - max(a, zlim[0]) > 1e-9))
         coats = tuple(c for c, o in zip(self.coats, open_) if c and o)
-        signals = [Rect(a, b, *self.z[i]) for a, b in traces]
-        sec, flipped = _canonical(Section(tuple(sorted(signals, key=lambda r: r.x0)), tuple(refs), slabs, (x0, x1),
-                                          tuple(zlim), coats, self.etch, self.narrow_up(i)))
-        return sec, int(bool(partner) and (partner[0] < 0) != flipped)
+        signals = sorted((Rect(a, b, *self.z[i]) for a, b in traces), key=lambda r: r.x0)
+        # a neighbour behind a solid plane is outside the section
+        kept = [k for k, (j, _, _) in enumerate(beside) if zlim[0] < self.z[j][1] and self.z[j][0] < zlim[1]]
+        signals += [Rect(beside[k][1], beside[k][2], *self.z[beside[k][0]]) for k in kept]
+        return Section(tuple(signals), tuple(refs), slabs, (x0, x1), tuple(zlim), coats, self.etch, self.narrow_up(i)), kept
 
 
 def _canonical(s: Section) -> tuple[Section, bool]:
