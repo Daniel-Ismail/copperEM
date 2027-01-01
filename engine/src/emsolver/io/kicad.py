@@ -448,6 +448,7 @@ class _Loader:
         out: dict[tuple[str, str], list] = {}
         outlines: dict[tuple[str, str], list] = {}
         connects: dict[tuple[str, str], list] = {}
+        teardrops: dict[tuple[str, str], set[int]] = {}  # indices into out
         for z in find_all(self.t, "zone"):
             if find(z, "keepout") is not None:
                 continue
@@ -456,6 +457,8 @@ class _Loader:
             lay = find(z, "layers") or find(z, "layer")
             zone_layers = self.expand_layers(lay[1:], cu) if lay else ()
             fills = find_all(z, "filled_polygon")
+            attr = find(z, "attr")
+            teardrop = attr is not None and find(attr, "teardrop") is not None
             filled_layers = set()
             outline = self.outline_rings(z, f"zone {net}")
             if outline:
@@ -472,14 +475,18 @@ class _Loader:
                 with _item(what):
                     ring = self.pts(_req(fpoly, "pts", what, 0))
                 if len(ring) >= 3:
-                    out.setdefault((net, layer), []).append(ring)
+                    rings = out.setdefault((net, layer), [])
+                    if teardrop:
+                        teardrops.setdefault((net, layer), set()).add(len(rings))
+                    rings.append(ring)
                     filled_layers.add(layer)
             for layer in zone_layers:
                 if net and layer not in filled_layers:
                     self.warnings.append(Note(
                         f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving",
                         UNVALIDATED, net, "ZONE-UNFILLED", layer))
-        return [Zone(net, layer, rings, outlines.get((net, layer), []), connects.get((net, layer), []))
+        return [Zone(net, layer, rings, outlines.get((net, layer), []), connects.get((net, layer), []),
+                     frozenset(teardrops.get((net, layer), ())))
                 for (net, layer), rings in out.items()]
 
     def outline(self) -> list[tuple[float, float]]:

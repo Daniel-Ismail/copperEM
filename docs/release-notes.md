@@ -18,6 +18,10 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
   other than buck are tested on small example circuits, not yet on real boards: check the suggested source.
 - **Fixed**: on a boost converter, the input inductor could be suggested as the source of the input supply. If you set up such a
   rail with 0.1.2, check its source.
+- **Fixed**: on boards with teardrops, CopperEM took every trace with a teardrop for a copper pour. Such traces were missing
+  over the heatmap and could not be clicked there. In the impedance check a teardrop could stand in for a plane, or make a
+  capacitor's connection look wider than its trace. If your board has teardrops, run its impedance checks again.
+- **Fixed**: a routing layer with some ground poured on it was listed as `GND`. Now only a ground plane is.
 
 **Known limits.** Without a power tree, each rail's ground return is solved on its own: current that other rails send through the
 same ground is not included, so the real ground drop can be higher; an LDO's whole load current is returned at its ground pin; and

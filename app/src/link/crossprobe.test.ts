@@ -56,6 +56,11 @@ test('kicad zone selects that zone', () => {
   expect(fromKicad([item('zone', U(30), { net: 'VDD', layer: 'F.Cu' }), item('zone', U(31), { net: 'GND', layer: 'F.Cu' })], idx).zones).toEqual(['F.Cu#0'])
 })
 
+test('a kicad teardrop selects its net, not a pour', () => {
+  const g = buildIndex({ 'F.Cu': lg('F.Cu', { teardrops: [{ net: 'SIG', rings: [] }] }) }, [])
+  expect(fromKicad([item('zone', U(30), { net: 'SIG', layer: 'F.Cu' })], g)).toMatchObject({ nets: ['SIG'], zones: [] })
+})
+
 test('unknown uuids are dropped', () => {
   expect(fromKicad([item('footprint', U(99), { ref: 'Q1' }), item('pad', U(98), { net: 'VDD' }), item('via', U(97)), item('other', U(96)),
     item('zone', U(95), { net: 'NONE', layer: 'F.Cu' })], idx)).toEqual({ nets: [], parts: [], zones: [], vias: [], isolate: false })

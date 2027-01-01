@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from emsolver.classify import classify
+from emsolver.geometry import copper
 from emsolver.io.kicad import load_kicad_pcb
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -369,3 +371,22 @@ def test_corrupt_or_oversized_zst_is_a_format_error(tmp_path, monkeypatch):
     monkeypatch.setattr(kicad, "MAX_BOARD_BYTES", 100)
     with pytest.raises(kicad.KicadFormatError, match="too large"):
         load_kicad_pcb(_zst(tmp_path, DEMO.read_text(encoding="utf-8")))
+
+
+def test_teardrops_are_copper_but_no_pour(tmp_path):
+    """KiCad stores a teardrop as a zone with `(attr (teardrop ...))`. Its copper counts, but it makes no pour of a trace."""
+    def zone(net, x, size, attr=""):
+        pts = f"(pts (xy {x} 0) (xy {x + size} 0) (xy {x + size} {size}) (xy {x} {size}))"
+        return (f'(zone (net "{net}") (layer "F.Cu") {attr} (connect_pads yes (clearance 0)) (fill yes) '
+                f'(polygon {pts}) (filled_polygon (layer "F.Cu") {pts}))')
+    tear = "(attr (teardrop (type padvia)))"
+    f = tmp_path / "teardrops.kicad_pcb"
+    f.write_text('(kicad_pcb (version 20260206) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+                 + zone("SIG", 0, 10, tear) + zone("GND", 20, 1, tear) + zone("GND", 30, 5) + zone("GND", 40, 2, tear) + ")")
+    b = load_kicad_pcb(f)
+    by = {z.net: z for z in b.zones}
+    assert by["SIG"].pours == [] and len(by["SIG"].filled) == 1
+    assert by["GND"].teardrops == {0, 2} and [shoelace(r) for r in by["GND"].pours] == pytest.approx([25e-6])
+    assert replace(by["GND"], net="G2").teardrops == {0, 2}
+    assert copper(b, "F.Cu", "SIG").area == pytest.approx(100e-6)  # still conducts
+    assert classify(b)["SIG"].cls == "low_speed"  # 100 mm2 of teardrop is no plane

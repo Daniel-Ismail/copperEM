@@ -279,6 +279,24 @@ def test_custom_pad_with_disjoint_parts_is_one_pads_entry_per_part():
     assert all(len(p["poly"]) == 4 for p in parts)
 
 
+def test_board_geometry_keeps_teardrops_apart_from_pours():
+    import dataclasses
+    import io
+
+    from emsolver import rpc
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.model import Zone
+
+    b = load_kicad_pcb(str(DEMO))
+    (plane,) = [z for z in b.zones if z.layer == "In1.Cu"]
+    tear = Zone("SIG", "In1.Cu", [[(0, 0), (1e-3, 0), (0, 1e-3)]], teardrops=frozenset({0}))
+    s = rpc.Server(io.StringIO())
+    s.boards["t"] = dataclasses.replace(b, zones=[plane, tear])
+    g = s.m_board_geometry({"board_id": "t", "layer": "In1.Cu"})
+    assert [z["net"] for z in g["zones"]] == [plane.net]
+    assert [(z["net"], len(z["rings"])) for z in g["teardrops"]] == [("SIG", 1)]
+
+
 def test_project_open_returns_board_and_rails():
     with Server() as s:
         r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))

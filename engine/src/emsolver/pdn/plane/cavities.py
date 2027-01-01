@@ -89,13 +89,22 @@ def _fill(board: Board, net: str) -> dict[str, object]:
     """Union of the net's filled rings per copper layer (layers without a fill are absent), gaps narrower than
     2 x HAIRLINE closed as geometry.copper closes them: KiCad stores a fill's holes fractured into its outline by
     slits about 0.1 um wide, which would leave every antipad a notch open to the plate edge instead of a hole (and the
-    mesh fills back only holes)."""
+    mesh fills back only holes). A piece made of teardrops alone is no plane and is left out: it would stand in for the
+    real plane behind it, or make a plate of a trace's end. A teardrop that joins a pour stays part of it."""
     rings: dict[str, list[Polygon]] = {}
+    pours: dict[str, list[Polygon]] = {}
+    mixed: set[str] = set()  # the layers that hold teardrops
     for z in board.zones:
         if z.net == net and z.filled:
             rings.setdefault(z.layer, []).extend(Polygon(r).buffer(0) for r in z.filled if len(r) >= 3)
+            pours.setdefault(z.layer, []).extend(Polygon(r).buffer(0) for r in z.pours if len(r) >= 3)
+            if z.teardrops:
+                mixed.add(z.layer)
     out = {layer: unary_union(polys).buffer(HAIRLINE, join_style="mitre").buffer(-HAIRLINE, join_style="mitre")
            for layer, polys in rings.items()}
+    for layer in mixed:
+        keep = unary_union(pours[layer])
+        out[layer] = unary_union([p for p in _polygons(out[layer]).geoms if p.intersects(keep)])
     return {layer: g for layer, g in out.items() if not g.is_empty and g.area > 0}
 
 
