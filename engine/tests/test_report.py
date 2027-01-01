@@ -246,6 +246,16 @@ def test_switch_on_unconverged_return_is_not_signed_off(demo_board, demo_spec, d
     assert word == "NOT SIGNED OFF" and f"DC {spec.ref_net} return not converged" in why
 
 
+def test_report_shows_the_fine_grid_check(demo_board, demo_pdn, u1_on):
+    """A drop settled by the fine-grid check shows the whole net's change as well as the check's, rail and return."""
+    from emsolver.dc.local import LocalCheck
+    spec, dc, ret = u1_on
+    assert "ine-grid check" not in render_report(demo_board, "demo", spec, dc, demo_pdn, NOW, {}, ret=ret)
+    dc = replace(dc, delta=0.0031, local=LocalCheck(0.0031, 0.002, 0.0011, 0.0, 0.0444, 25e-6, ("U3", "U1")))
+    html = render_report(demo_board, "demo", spec, dc, demo_pdn, NOW, {}, ret=replace(ret, dc=dc))
+    assert html.count("4.44 %") == 2 and html.count("0.31 %") == 2 and html.count("around the pads of U3, U1") == 2
+
+
 def test_report_shows_body_and_mount_l_with_the_switch_on(demo_board, demo_spec, demo_dc, demo_pdn):
     from emsolver.pipeline import run_rail
 

@@ -49,8 +49,9 @@ PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV
         PDN  FAIL: |Z| = 229.97 mOhm at 100 MHz exceeds Z_target 120.00 mOhm; first plane mode 597 MHz
 ```
 
-SOM_5V0's GND return is not converged (its worst rise still changes by 4.4 % at the last refinement, limit 2 %), so that
-rail would not be signed off on it either.
+SOM_5V0's GND return did not converge in that engine: its worst rise still changes by 4.4 % at the last refinement
+(limit 2 %). The fine-grid check added since finds the change to come from the pads of U48, and 0.8 % left with finer
+cells there, so the return now counts as converged, with a caution that says so. The rise itself is unchanged.
 
 Exit code 1: SOM_5V0's and PS_1V2's PDN fail their targets with default decap and VRM models. PS_3V3's |Z| is within
 its target, and its PDN line reads NOT SIGNED OFF (as its report does): its decap and VRM models and its net class are

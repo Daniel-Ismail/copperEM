@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -41,7 +42,8 @@ def _dc_entry(r: DcResult) -> dict:
             "load_drops_v": s.load_drops, "pad_drops_v": s.pad_drops,
             "via_current_max_a": s.via_current_max,
             "grid": {"x0": g.x0, "y0": g.y0, "h": g.h, "nx": g.nx, "ny": g.ny, "layers": [x.layer for x in s.grids]},
-            "warnings": [note_dict(w) for w in r.warnings], **({} if r.tree is None else {"tree": _outcome(r.tree)})}
+            "warnings": [note_dict(w) for w in r.warnings], **({} if r.tree is None else {"tree": _outcome(r.tree)}),
+            **({} if r.local is None else {"fine_grid_check": asdict(r.local)})}
 
 
 def _outcome(t) -> dict:
