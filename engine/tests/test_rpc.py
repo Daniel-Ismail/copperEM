@@ -568,7 +568,8 @@ def test_switch_off_keeps_todays_numbers(tmp_path):
     """Golden captured from the engine at main (615ba81, recaptured when main was merged into view3d) for
     examples/demo (see the fixture's _source). Its report fields (report.export's verdict and warn count) now come
     with the rail's PDN on the plane model (plane_model absent: "2d"): checked at plan Task 15, the same as on the
-    legacy model (FAIL on the DC drop, 11 warn findings), so the golden did not change."""
+    legacy model (FAIL on the DC drop, 11 warn findings), so the golden did not change. Recaptured when cells with
+    several pieces of copper got a node for each (dc/pieces.py): the drop moved by 0.05 %."""
     golden = json.loads(GOLDEN.read_text())
     with Server() as s:
         p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))

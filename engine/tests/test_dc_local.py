@@ -189,7 +189,7 @@ def test_random_boards_against_a_finer_board(seed, settles):
 
 
 def test_copper_outside_the_windows_is_held_to_a_quarter():
-    c = local.LocalCheck(0.013, 0.006, 0.007, 0.0, 0.0, 0.03, 1e-5, ("J1", "U1"))
+    c = local.LocalCheck(0.013, 0.006, 0.007, 0.0, 0.03, 1e-5, ("J1", "U1"))
     assert not c.settled(0.02)
     assert replace(c, outside=0.004, delta=0.01).settled(0.02)
 
@@ -200,16 +200,3 @@ def test_manifest_names_the_check():
     res = run_dc(*via_entry_board(), h0=0.5e-3)
     entry = _dc_entry(res)["fine_grid_check"]
     assert entry["refs"] == ("J1", "U1") and entry["delta"] == res.delta
-
-
-def test_a_hairline_gap_the_cells_bridge_is_refused():
-    """A slit of 0.05 mm far from the pads: every board grid here joins its sides, so the halvings agree on a drop that is
-    far too low. Only the copper's outline shows it."""
-    ring = [(0, 0), (40e-3, 0), (40e-3, 20e-3), (20.08e-3, 20e-3), (20.08e-3, 2e-3), (20.03e-3, 2e-3), (20.03e-3, 20e-3),
-            (0, 20e-3)]
-    pads = [_pad("J1", 5e-3, 15e-3, 2e-3), _pad("U1", 35e-3, 15e-3, 2e-3)]
-    board = board_with(pads=pads, zones=[Zone("N", "F.Cu", [ring])])
-    rail = _rail(("U1", 1.0))
-    _, fine, c = _check(board, rail, 0.125e-3)
-    assert abs(solve_dc_once(board, rail, 0.04e-3).max_drop / fine.max_drop - 1) > 0.1
-    assert c.delta < 0.02 and c.outside < 0.005 and c.gap > 0.5 and not c.settled(0.02)

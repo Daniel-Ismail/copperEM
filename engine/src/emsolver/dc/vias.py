@@ -67,7 +67,7 @@ def _barrels(board: Board, net: str, layers: list[str]):
 
 def via_attachments(board: Board, net: str, layers: list[str], grids: list[LayerGrid], node_index: np.ndarray,
                     n_cells: int, sigma: float, rho: float = RHO_CU_20,
-                    plating: float = PLATING_DEFAULT_M) -> ViaAttachments:
+                    plating: float = PLATING_DEFAULT_M, split=None) -> ViaAttachments:
     """How each barrel meets each layer it crosses, such that the via's spreading resistance into a
     plane does not depend on the cell size h (r_w = drill / 2, the barrel shorts its hole):
 
@@ -76,6 +76,7 @@ def via_attachments(board: Board, net: str, layers: list[str], grids: list[Layer
     * 0.198 h < r_w < 0.95 h: the cell's four links get parallel boosts so the node behaves like
       a disc of radius r_w: factor f = 1 / (1 - (2/pi) ln(r_w / r0)), r0 = 0.198 h;
     * r_w <= 0.198 h: Peaceman well model, an extra node joined to the cell by ln(r0/r_w)/(2 pi sigma t).
+    split (pieces.Split): a cell with several pieces is never solid plane, and the barrel joins the piece it is on.
     """
     st = board.stackup
     out = ViaAttachments()
@@ -94,10 +95,11 @@ def via_attachments(board: Board, net: str, layers: list[str], grids: list[Layer
             nbs = [(j, i + 1), (j, i - 1), (j + 1, i), (j - 1, i)]
             interior = (0 <= j < g.ny and 0 <= i < g.nx and idx[j, i] == c and g.coverage[j, i] >= FULL
                         and all(0 <= jj < g.ny and 0 <= ii < g.nx and idx[jj, ii] >= 0 and g.coverage[jj, ii] >= FULL
-                                for jj, ii in nbs))
+                                for jj, ii in nbs)
+                        and not (split and any(int(idx[q]) in split.pieces for q in ((j, i), *nbs))))
             h = g.h
             r0 = PEACEMAN_R0 * h
-            node = c
+            node = split.node_at(c, Point(x, y)) if split else c
             if interior:
                 t = st.layer(layer).thickness
                 g_link = sigma * t

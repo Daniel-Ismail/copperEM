@@ -1,12 +1,12 @@
 {
  "_source": "engine at commit 615ba81 (main, PR #4 merged; recaptured at the view3d merge), examples/demo/demo.project.toml rail 0, via rpc dc.run/dc.result/report.export",
  "band_v": [
-  0.03231616356266576,
-  0.03949753324325816
+  0.03233377967122165,
+  0.03951906404260424
  ],
  "budget_v": 0.0255,
  "converged": true,
- "delta": 0.017282244649081117,
+ "delta": 0.017021985804013217,
  "findings": [
   {
    "at_mm": [
@@ -14,7 +14,7 @@
     15.0
    ],
    "f_hz": null,
-   "fix": "Current crowds on F.Cu near (72.8, 14.7) mm (4.91 A/mm): widen or add copper there (a pour, or a wider neck); via 12 (F.Cu to In2.Cu, -2.37 A at (71.5, 14.5) mm) carries the most: add vias in parallel next to it.",
+   "fix": "Current crowds on F.Cu near (72.8, 14.7) mm (5.07 A/mm): widen or add copper there (a pour, or a wider neck); via 12 (F.Cu to In2.Cu, -2.37 A at (71.5, 14.5) mm) carries the most: add vias in parallel next to it.",
    "id": "IR-001",
    "items": [],
    "layer": "F.Cu",
@@ -26,14 +26,14 @@
    "rule": "DC-DROP",
    "severity": "fail",
    "title": "IR drop at U1 exceeds budget",
-   "value": "35.5 mV",
+   "value": "35.6 mV",
    "vias": [
     "via 13",
     "via 15",
     "via 12",
     "via 14"
    ],
-   "why": "U1 draws 9 A, and the copper between U3 and its pads drops 35.5 mV (4.18 % of 0.85 V) against a budget of 25.5 mV (3.00 %); the excess eats into the load's supply tolerance."
+   "why": "U1 draws 9 A, and the copper between U3 and its pads drops 35.6 mV (4.18 % of 0.85 V) against a budget of 25.5 mV (3.00 %); the excess eats into the load's supply tolerance."
   },
   {
    "at_mm": [
@@ -231,27 +231,27 @@
  ],
  "h_mm": 0.155,
  "load_drops": {
-  "U1": 0.03554777991893234,
-  "U5": 0.0339159738166955
+  "U1": 0.03556715763834382,
+  "U5": 0.03391601486419753
  },
- "max_drop_v": 0.03554777991893234,
+ "max_drop_v": 0.03556715763834382,
  "pad_drops": {
-  "U1.A1": 0.03545879108263033,
-  "U1.A2": 0.03506484093052821,
-  "U1.A3": 0.03543719926913654,
-  "U1.B1": 0.03510554970961812,
-  "U1.B2": 0.03490658109973933,
-  "U1.B3": 0.035090632139552644,
-  "U1.C1": 0.03554777991893234,
-  "U1.C2": 0.035134558987633714,
-  "U1.C3": 0.0355028547918983,
-  "U5.1": 0.0339159738166955,
-  "U5.2": 0.0336161248002694
+  "U1.A1": 0.035469414660273244,
+  "U1.A2": 0.035065081332022505,
+  "U1.A3": 0.03543737268478623,
+  "U1.B1": 0.03512343274480782,
+  "U1.B2": 0.03490685440208707,
+  "U1.B3": 0.035090800877616984,
+  "U1.C1": 0.03556715763834382,
+  "U1.C2": 0.03513474643006021,
+  "U1.C3": 0.03550301638789236,
+  "U5.1": 0.03391601486419753,
+  "U5.2": 0.033616165616126244
  },
  "passed": false,
  "report_verdict": "FAIL",
  "report_warn_findings": 11,
- "via_current_max_a": 2.3748308902627793,
+ "via_current_max_a": 2.374689686933668,
  "vias": [
   {
    "at_mm": [
@@ -259,7 +259,7 @@
     19.0
    ],
    "connected": true,
-   "current_a": 2.125859300919245,
+   "current_a": 2.1258575199907126,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 0",
@@ -273,7 +273,7 @@
     19.0
    ],
    "connected": true,
-   "current_a": 1.4757877580268442e-15,
+   "current_a": 1.967717010702459e-15,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 0",
@@ -287,7 +287,7 @@
     20.0
    ],
    "connected": true,
-   "current_a": 1.3769822174583646,
+   "current_a": 1.3769848977295445,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 1",
@@ -301,7 +301,7 @@
     20.0
    ],
    "connected": true,
-   "current_a": 0.0,
+   "current_a": -1.4757877580268442e-15,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 1",
@@ -315,7 +315,7 @@
     21.0
    ],
    "connected": true,
-   "current_a": 2.0958999627106056,
+   "current_a": 2.095909948601858,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 2",
@@ -329,7 +329,7 @@
     21.0
    ],
    "connected": true,
-   "current_a": 5.411221779431762e-15,
+   "current_a": 3.935434021404918e-15,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 2",
@@ -343,7 +343,7 @@
     19.0
    ],
    "connected": true,
-   "current_a": 2.2687277611152883,
+   "current_a": 2.268711067087486,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 3",
@@ -357,7 +357,7 @@
     19.0
    ],
    "connected": true,
-   "current_a": -1.967717010702459e-15,
+   "current_a": -1.4757877580268442e-15,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 3",
@@ -371,7 +371,7 @@
     20.0
    ],
    "connected": true,
-   "current_a": 1.405541264750795,
+   "current_a": 1.4055375126334688,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 4",
@@ -399,7 +399,7 @@
     21.0
    ],
    "connected": true,
-   "current_a": 2.226989492944502,
+   "current_a": 2.2269990538538784,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 5",
@@ -413,7 +413,7 @@
     21.0
    ],
    "connected": true,
-   "current_a": -1.967717010702459e-15,
+   "current_a": -1.4757877580268442e-15,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 5",
@@ -427,7 +427,7 @@
     14.5
    ],
    "connected": true,
-   "current_a": -2.3748308902627793,
+   "current_a": -2.374689686933668,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 12",
@@ -441,7 +441,7 @@
     14.5
    ],
    "connected": true,
-   "current_a": 0.0,
+   "current_a": 1.8890083302743606e-13,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 12",
@@ -455,7 +455,7 @@
     14.5
    ],
    "connected": true,
-   "current_a": -2.117545842744065,
+   "current_a": -2.117281018414597,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 13",
@@ -469,7 +469,7 @@
     14.5
    ],
    "connected": true,
-   "current_a": -6.296694434247869e-14,
+   "current_a": 5.667024990823082e-13,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 13",
@@ -483,7 +483,7 @@
     13.5
    ],
    "connected": true,
-   "current_a": -2.3724747955039858,
+   "current_a": -2.3726817963018987,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 14",
@@ -511,7 +511,7 @@
     13.5
    ],
    "connected": true,
-   "current_a": -2.1351484714885975,
+   "current_a": -2.1353474983500274,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 15",
@@ -525,7 +525,7 @@
     13.5
    ],
    "connected": true,
-   "current_a": 2.5186777736991476e-13,
+   "current_a": 1.8890083302743606e-13,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 15",
@@ -567,7 +567,7 @@
     28.3
    ],
    "connected": true,
-   "current_a": 1.8196869236587873e-13,
+   "current_a": 1.4557495389270299e-13,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 19",
@@ -595,7 +595,7 @@
     9.4
    ],
    "connected": true,
-   "current_a": -2.9114990778540597e-13,
+   "current_a": -5.459060770976362e-13,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 20",
@@ -623,7 +623,7 @@
     11.4
    ],
    "connected": true,
-   "current_a": -3.2754364625858174e-13,
+   "current_a": -1.8196869236587873e-13,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 22",
@@ -651,7 +651,7 @@
     15.4
    ],
    "connected": true,
-   "current_a": -4.003311232049332e-13,
+   "current_a": -4.36724861678109e-13,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 24",
@@ -679,7 +679,7 @@
     17.4
    ],
    "connected": true,
-   "current_a": -1.273780846561151e-13,
+   "current_a": -2.547561693122302e-13,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 26",
@@ -693,7 +693,7 @@
     17.4
    ],
    "connected": true,
-   "current_a": 1.8890083302743606e-13,
+   "current_a": 1.2593388868495738e-13,
    "from_layer": "In2.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 26",
@@ -735,7 +735,7 @@
     26.000000000000004
    ],
    "connected": true,
-   "current_a": 7.278747694635149e-14,
+   "current_a": 7.733669425549846e-14,
    "from_layer": "F.Cu",
    "limit_a": 1.795086670011604,
    "name": "via 30",

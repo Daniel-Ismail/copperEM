@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from ..geometry import net_copper
 from ..model import Board
 from ..notes import CAUTION, UNVALIDATED, Note
-from .local import GAP_CURRENT, LocalCheck, local_check
+from .local import LocalCheck, local_check
 from .loading import copper_share
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
@@ -125,8 +125,6 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     elif not converged:
         tried = "" if local is None else (f"; the fine-grid check leaves {local.delta * 100:.1f} %, {local.outside * 100:.1f} % "
                                           f"of it away from the pads of {', '.join(local.refs)}")
-        if local is not None and local.gap >= GAP_CURRENT:
-            tried += f", where a gap narrower than a cell may be bridged by {local.gap * 100:.0f} % of a load's current"
         warnings.append(Note(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
                              f"(limit {CONVERGENCE_TOL * 100:.0f} %){tried}; result is not sign-off grade", UNVALIDATED))
     for w in sol.warnings:
