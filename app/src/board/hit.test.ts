@@ -188,6 +188,19 @@ describe('hit', () => {
       expect(idx.hit('F.Cu', 24, 5, 0.05)).toMatchObject({ kind: 'track', net: 'GND' })
     })
   })
+  test('a trace with a teardrop is no pour: it is hit above the heatmap, and its teardrop is hit as the trace', () => {
+    const idx = new HitIndex({
+      'F.Cu': geom('F.Cu', {
+        nets: { SIG: [{ outer: sq(0, 4, 10, 6), holes: [] }] }, teardrops: [{ net: 'SIG', rings: [sq(8, 4, 10, 6)] }],
+        tracks: [{ net: 'SIG', start: [0, 5], end: [10, 5], width: 0.2, uuid: '' }],
+      }),
+      'In2.Cu': geom('In2.Cu', { zones: [{ net: 'VDD', rings: [sq(0, 0, 40, 10)] }] }),
+    }, [])
+    for (const [layer, opts] of [['F.Cu', undefined], ['In2.Cu', { above: ['F.Cu'] }]] as const) {
+      expect(idx.hit(layer, 5, 5, 0.05, opts && { above: [...opts.above] })).toMatchObject({ kind: 'track', net: 'SIG', layer: 'F.Cu' })
+      expect(idx.hit(layer, 9, 5.8, 0.05, opts && { above: [...opts.above] })).toMatchObject({ kind: 'track', net: 'SIG', layer: 'F.Cu', index: 0 })
+    }
+  })
   test('hitIndexFor memoises on the geometry object', () => {
     const g = { 'F.Cu': geom('F.Cu') }
     const a = hitIndexFor(g, [])

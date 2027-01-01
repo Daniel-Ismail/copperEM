@@ -10,6 +10,7 @@ from shapely.geometry import Point
 
 from emsolver.model import Zone
 from emsolver.pdn.plane.cavities import find_cavities
+from emsolver.pdn.run import find_plane_zone, plane_layers
 
 
 def test_four_layer_one_cavity():  # GND In1, VDD In2, 0.2 mm between
@@ -66,3 +67,37 @@ def test_fractured_fill_keeps_its_holes():
     (part,) = cav.poly.geoms
     assert len(part.interiors) == 1 and Point(cx, b / 2).distance(part.exterior) > 2 * r
     assert cav.area == pytest.approx(a * b - math.pi * r * r, rel=1e-4)
+
+
+def _square(x, y, h):
+    return [(x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h)]
+
+
+def test_teardrop_is_no_reference_plane():
+    # a GND teardrop on In2, between the rail on In3 and the real GND plane on In1, must not stand in for that plane
+    b = plane_pair_board(a=0.05, b=0.04, d=0.6e-3, layers=6, rail_layer="In3.Cu", ref_layer="In1.Cu")
+    tear = Zone("GND", "In2.Cu", [_square(0.02, 0.02, 0.5e-3)], teardrops=frozenset({0}))
+    (cav,), _ = find_cavities(dataclasses.replace(b, zones=[*b.zones, tear]), "VDD", "GND")
+    assert (cav.ref_layer, cav.rail_layer) == ("In1.Cu", "In3.Cu")
+    assert cav.area == pytest.approx(0.05 * 0.04)
+    assert plane_layers(dataclasses.replace(b, zones=[*b.zones, tear]), "VDD", "GND") == ("In3.Cu", "In1.Cu")
+
+
+def test_rail_of_teardrops_alone_has_no_plane():
+    b = plane_pair_board(a=0.05, b=0.04, d=0.2e-3)
+    gnd = [z for z in b.zones if z.net == "GND"]
+    far = Zone("VDD", "In2.Cu", [_square(0.005, 0.005, 0.5e-3), _square(0.045, 0.035, 0.5e-3)], teardrops=frozenset({0, 1}))
+    b = dataclasses.replace(b, zones=[*gnd, far])
+    assert find_plane_zone(b, "VDD") is None and plane_layers(b, "VDD", "GND") is None
+    cs, notes = find_cavities(b, "VDD", "GND")
+    assert cs == [] and any("no plane pair" in n for n in notes)
+
+
+def test_teardrop_joined_to_a_pour_stays_part_of_it():
+    b = plane_pair_board(a=0.05, b=0.04, d=0.2e-3)
+    small = _square(0.02, 0.02, 2e-3)
+    zones = [z for z in b.zones if z.net == "GND"]
+    zones.append(Zone("VDD", "In2.Cu", [small, _square(0.022, 0.02, 0.5e-3), _square(0.04, 0.02, 0.5e-3)],
+                      teardrops=frozenset({1, 2})))
+    (cav,), _ = find_cavities(dataclasses.replace(b, zones=zones), "VDD", "GND")
+    assert cav.area == pytest.approx(16e-6 + 0.5e-6, rel=1e-6)  # the far one is left out

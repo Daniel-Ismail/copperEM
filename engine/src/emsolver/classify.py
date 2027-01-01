@@ -59,7 +59,7 @@ def classify(board: Board, overrides: dict[str, NetClass] | None = None,
         pad_count[p.ref] = pad_count.get(p.ref, 0) + 1
     fill_area: dict[str, float] = {}
     for z in board.zones:
-        fill_area[z.net] = fill_area.get(z.net, 0.0) + sum(_shoelace(r) for r in z.filled)
+        fill_area[z.net] = fill_area.get(z.net, 0.0) + sum(_shoelace(r) for r in z.pours)
 
     out: dict[str, Classification] = {}
     for net in board.nets:

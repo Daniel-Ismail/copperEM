@@ -81,7 +81,7 @@ def current_shares(f: np.ndarray, decaps: list[Decap], vrm: Vrm, plane: CavityPl
 def _plane_copper(board: Board, net: str) -> list[Polygon]:
     """The net's zone fills on its plane layer, one polygon per fill ring (fractured: no holes)."""
     layer = find_plane_zone(board, net).layer
-    polys = [Polygon(r) for z in board.zones if z.net == net and z.layer == layer for r in z.filled]
+    polys = [Polygon(r) for z in board.zones if z.net == net and z.layer == layer for r in z.pours]
     return [q if q.is_valid else q.buffer(0) for q in polys]
 
 

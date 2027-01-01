@@ -479,8 +479,10 @@ class Server(Endpoint):
                           "drill": v.drill * MM, "layers": list(v.layers), "uuid": v.uuid} for v in b.vias],
                 "pads": [{"ref": p.ref, "number": p.number, "net": p.net, "poly": ring, "uuid": p.uuid}
                          for p in b.pads if layer in p.layers for ring in _pad_rings_mm(p)],
-                "zones": [{"net": z.net, "rings": [_ring_mm(r) for r in z.filled]}
-                          for z in b.zones if z.layer == layer],
+                "zones": [{"net": z.net, "rings": [_ring_mm(r) for r in z.pours]}
+                          for z in b.zones if z.layer == layer and z.pours],
+                "teardrops": [{"net": z.net, "rings": [_ring_mm(z.filled[k]) for k in sorted(z.teardrops)]}
+                              for z in b.zones if z.layer == layer and z.teardrops],
                 "arcs": [{"net": a.net, "points": [[x * MM, y * MM] for x, y in arc_points(a.start, a.mid, a.end, max_err=1e-6)],
                           "width": a.width * MM, "uuid": a.uuid}
                          for a in b.arcs if a.layer == layer]}

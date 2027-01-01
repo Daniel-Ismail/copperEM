@@ -102,6 +102,12 @@ describe('mesh', () => {
     const m = buildLayerMesh(geom({ nets: { N: [{ outer: sq(0, 0, 10, 10), holes: [] }] }, zones: [{ net: 'N', rings: [sq(0, 0, 10, 10)] }] }), ids)
     expect(m.signalCount).toBe(0); expect(m.signalWidths!.length).toBe(0); expect(m.outline!.length).toBe(0)
   })
+  test('a trace with a teardrop is drawn as a trace, not as a pour', () => {
+    const m = buildLayerMesh(geom({
+      nets: { N: [{ outer: sq(0, 0, 10, 1), holes: [] }] }, teardrops: [{ net: 'N', rings: [sq(8, 0, 10, 1)] }],
+    }), netIdsFor(['N']))
+    expect(m.signalCount).toBe(6)
+  })
   test('ringsAtLeast counts the rings at least w thick in a thickest-first list', () => {
     const w = Float32Array.of(1, 0.5, 0.5, 0.1)
     expect([2, 1, 0.75, 0.5, 0.3, 0.1, 0].map((x) => ringsAtLeast(w, x))).toEqual([0, 1, 1, 3, 3, 4, 4])

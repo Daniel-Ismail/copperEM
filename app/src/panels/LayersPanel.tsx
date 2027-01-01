@@ -1,10 +1,32 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useApp, useAppStore } from '../store/context'
-import { planeLayer, zoneAreas } from '../store/store'
+import { copperAreas, planeLayer, zoneAreas } from '../store/store'
+import type { LayerGeometry } from '../engine/types'
 import { layerColor } from '../theme/layers'
 
 type Role = 'PWR' | 'GND' | 'signal'
+
+/** Tracks of other nets on a ground plane, as a share of its pour: above it the layer is a routing layer with ground fill. */
+const STRAY_TRACKS = 0.005
+
+/**
+ * The layer is a ground plane: the pour of `ref` is at least half of its copper and no other net is routed on it. Ground
+ * poured around the signals of a routing layer does not make it one, even where it is the layer's largest pour.
+ */
+export function isGroundPlane(g: LayerGeometry | undefined, ref: string): boolean {
+  const pour = zoneAreas(g).get(ref) ?? 0
+  if (!g || !pour) return false
+  let copper = 0
+  for (const a of copperAreas(g).values()) copper += a
+  let tracks = 0
+  const add = (net: string, width: number, pts: [number, number][]) => {
+    if (net !== ref) for (let i = 1; i < pts.length; i++) tracks += width * Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+  }
+  for (const t of g.tracks) add(t.net, t.width, [t.start, t.end])
+  for (const a of g.arcs) add(a.net, a.width, a.points)
+  return pour >= copper / 2 && tracks <= STRAY_TRACKS * pour
+}
 
 /** BOARD section: one row per copper layer, `L<n> <name> · <role>`, KiCad swatch, thickness, eye and ACTIVE pill. */
 export function LayersPanel() {
@@ -21,9 +43,7 @@ export function LayersPanel() {
       ? planeLayer(layers, geometry, rail.net) : null
     for (const l of layers) {
       if (l === plane) { out[l] = 'PWR'; continue }
-      let top = '', area = 0
-      for (const [net, a] of zoneAreas(geometry[l])) if (a > area) { top = net; area = a }
-      out[l] = rail?.ref_net && top === rail.ref_net ? 'GND' : 'signal'
+      out[l] = rail?.ref_net && isGroundPlane(geometry[l], rail.ref_net) ? 'GND' : 'signal'
     }
     return out
   }, [layers, geometry, rail?.net, rail?.ref_net])
