@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { GridInfo, LayerGeometry } from '../engine/types'
+import type { Footprint, GridInfo, LayerGeometry } from '../engine/types'
 import { dcTags, isLive, isStale } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { DcResult, Tool } from '../store/store'
@@ -85,6 +85,12 @@ function mapOf(r: DcResult, layer: string, j: boolean): Float32Array | undefined
 function devFrameDone() {
   const b = (window as unknown as { __emsolverBoard?: { frames: number } }).__emsolverBoard
   if (b) b.frames++
+}
+
+/** The smallest part around a point: what the rail setup takes a click on a trace across a part for. */
+function partAt(footprints: Footprint[], x: number, y: number): string | undefined {
+  const area = (f: Footprint) => (f.bbox_mm[2] - f.bbox_mm[0]) * (f.bbox_mm[3] - f.bbox_mm[1])
+  return footprints.filter(({ bbox_mm: [x0, y0, x1, y1] }) => inside({ x0, y0, x1, y1 }, x, y)).sort((a, b) => area(a) - area(b))[0]?.ref
 }
 
 export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanvasElement) => BoardRenderer }) {
@@ -408,15 +414,16 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       return
     }
     const h = p.hit
+    const part = !st.railSetupOpen || !h ? undefined : h.kind === 'pad' ? h.ref : partAt(st.project?.board.footprints ?? [], p.x, p.y)
     if (!h) { if (!add) { st.clearSelection(); st.pickSi(null) } return }
     if (st.tab === 'si') st.pickSi('net' in h ? h.net : null, { x: p.x, y: p.y, layer: 'layer' in h ? h.layer : p.layer })
     if (h.kind === 'part') st.select('part', h.ref, { add })
-    else if (h.kind === 'zone') st.select('zone', h.id, { add })
-    else if (h.kind === 'via') {
+    else if (h.kind === 'zone') st.select('zone', h.id, { add, part })
+    else if (h.kind === 'via' && !st.railSetupOpen) { // the rail setup asks for its net, or the part it is under
       // R29: a via selects itself and its net; Shift adds both, and never toggles an already selected net off
       st.select('via', String(h.index), { add })
       if (!store.getState().selection.nets.includes(h.net)) st.select('net', h.net, { add: true })
-    } else if (h.net) st.select('net', h.net, { add })
+    } else if (h.net) st.select('net', h.net, { add, part })
     else if (h.kind === 'pad') st.select('part', h.ref, { add })
   }
 

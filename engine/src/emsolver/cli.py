@@ -54,7 +54,7 @@ def cmd_run(args) -> int:
         specs = {spec.net: spec for spec in project.rails}
         solved = {}
         if project.tree is not None:
-            res, solved = run_power_tree(board, project.tree, project.rails, project.overrides)
+            res, solved = run_power_tree(board, project.tree, project.rails, project.overrides, jumpers=project.jumpers)
             specs.update(solved)
             for c in res.converters:
                 print(f"{c.ref} ({c.out_net}): {c.v_in:.3g} V in, {c.i_in:.3g} A in, {c.i_out:.3g} A out, at full load")

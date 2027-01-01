@@ -637,6 +637,10 @@ def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_
     todo = [x.ref for x in (*tree.converters, *tree.links) if not x.confirmed]
     if todo:
         notes.append(Note(f"power tree not confirmed: {', '.join(todo)}", UNVALIDATED))
+    for net, spec in m.rails.items():
+        refs = [ref for ref, a in spec.sinks if ref in spec.assumed and a > 0 and f"{ref} on {net}" not in m.replaced]
+        if refs:
+            notes.append(Note(f"load currents of {net} not confirmed: {', '.join(refs)}", UNVALIDATED))
     if idle:
         notes.append(Note("no load current entered behind " + ", ".join(f"{c.ref} ({c.out_net})" for c in idle)
                           + ": solved at 0 A. Enter its loads, or mark it as ignored", UNVALIDATED))

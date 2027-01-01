@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { DecapGroup, Rail, RailLoadOption, RailSuggestion } from '../engine/types'
 import { eng } from '../format'
 import { OVERRIDE_KEY, confirmEntry, isField, withDecapOverride, type ModelField } from '../nets/decap'
+import { Assumed } from '../panels/Assumed'
 import { Hint } from '../panels/Hint'
 import type { HintKey } from '../panels/hints'
 import { DEFAULT, SPEC, finite, positive, str, total } from '../panels/railFields'
@@ -217,7 +218,8 @@ function Loads({ rail, options, valueOf, busy, mark, set }: { rail: Rail; option
     const sinks = rail.sinks.filter((k) => k.ref !== ref)
     set({ sinks, ...(rail.port?.ref === ref ? { port: undefined } : {}) }) // the port was this part: back to the first load
   }
-  const rows = [...rail.sinks.map((k) => ({ ref: k.ref, value: str(k.current_a) })), ...added.map((ref) => ({ ref, value: '' }))]
+  const rows = [...rail.sinks.map((k) => ({ ref: k.ref, value: str(k.current_a), assumed: k.assumed })), ...added.map((ref) => ({ ref, value: '', assumed: undefined }))]
+  const confirm = (ref: string) => set({ sinks: rail.sinks.map(({ assumed, ...k }) => (k.ref !== ref && assumed ? { ...k, assumed } : k)) })
   return (
     <section aria-label="Loads" style={{ borderBottom: '1px solid var(--line)' }}>
       <div className="ph" style={{ padding: '0 14px' }}>Loads<Hint k="sinks" />
@@ -228,6 +230,7 @@ function Loads({ rail, options, valueOf, busy, mark, set }: { rail: Rail; option
           <div key={r.ref} style={{ display: 'flex', alignItems: 'center', gap: 7, height: 31, borderBottom: '1px solid var(--line-soft)' }}>
             <span className="mono" title={r.ref} style={{ flex: '0 0 48px', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.ref}</span>
             <span title={valueOf(r.ref)} style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--muted)' }}>{valueOf(r.ref)}</span>
+            {r.assumed && <Assumed part={r.ref} why={r.assumed} disabled={busy} onConfirm={() => confirm(r.ref)} />}
             <Value id={`load.${r.ref}`} aria={`${r.ref} current`} value={r.value} placeholder="enter" check={check} disabled={busy} mark={mark} onCommit={(t) => current(r.ref, parseCurrent(t)!)} />
             <span style={unitStyle}>A</span>
             <button type="button" className="ib" aria-label={`Remove ${r.ref}`} title={rows.length === 1 ? 'A rail needs at least one load' : `Leave ${r.ref} out`} disabled={busy || (rail.sinks.length === 1 && !added.includes(r.ref))}

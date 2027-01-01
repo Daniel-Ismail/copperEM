@@ -5,6 +5,7 @@ import type { TreeCheck, TreeProposal, TreeResult } from '../engine/types'
 import { eng } from '../format'
 import { useApp, useAppStore } from '../store/context'
 import { onTree } from '../store/tree'
+import { Assumed } from './Assumed'
 import { Hint } from './Hint'
 import type { HintKey } from './hints'
 import {
@@ -378,11 +379,12 @@ function Loads({ net, draft, edit, setUp }: { net: string; draft: TreeDraft; edi
             const bad = loadError(l), change = (patch: Partial<LoadDraft>) => set((x) => x.map((y, k) => (k === i ? { ...y, ...patch } : y)))
             return (
               <div key={i} title={bad ?? undefined} style={{ display: 'grid', gridTemplateColumns: '1fr 74px 74px 18px', gap: 4, alignItems: 'center' }}>
-                <input aria-label={`Load ${i + 1} ref`} value={l.ref} spellCheck={false} style={full} onChange={(e) => change({ ref: e.target.value })} />
+                <input aria-label={`Load ${i + 1} ref`} value={l.ref} spellCheck={false} style={full} onChange={(e) => change({ ref: e.target.value, assumed: undefined })} />
                 <input aria-label={`${l.ref || `Load ${i + 1}`} highest current A`} aria-invalid={!!bad || undefined} value={l.max} placeholder="enter" spellCheck={false}
-                  style={{ ...full, ...(bad ? { borderColor: l.max.trim() ? 'var(--fail)' : '#6B5A24' } : {}) }} onChange={(e) => change({ max: e.target.value })} />
+                  style={{ ...full, ...(bad ? { borderColor: l.max.trim() ? 'var(--fail)' : '#6B5A24' } : {}) }} onChange={(e) => change({ max: e.target.value, assumed: undefined })} />
                 <input aria-label={`${l.ref || `Load ${i + 1}`} lowest current A`} value={l.min} placeholder="0" spellCheck={false} style={full} onChange={(e) => change({ min: e.target.value })} />
                 <button type="button" className="ib" aria-label={`Remove load ${l.ref || i + 1}`} style={{ width: 18, height: 18, fontSize: 14 }} onClick={() => set((x) => x.filter((_, k) => k !== i))}>×</button>
+                {l.assumed && <div style={{ gridColumn: '1 / -1' }}><Assumed part={l.ref} why={l.assumed} onConfirm={() => change({ assumed: undefined })} /></div>}
               </div>
             )
           })}

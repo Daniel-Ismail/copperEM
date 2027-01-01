@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
-import type { Rail, RailLoadOption, RailSuggestions } from '../engine/types'
+import type { Rail, RailJumper, RailLoadOption, RailSuggestions } from '../engine/types'
 import type { Platform } from '../platform/platform'
 import { StoreProvider } from '../store/context'
 import { FakeClient } from '../store/fakeClient'
@@ -239,3 +239,78 @@ test('power nets without a suggestion are listed with the reason', async () => {
 test.each([['0.5', 0.5], ['500m', 0.5], ['500 mA', 0.5], ['2A', 2], ['.25', 0.25], ['1,5', null], ['5M', null], ['0', null], ['-1', null], ['', null], ['1e3', null], ['abc', null]])(
   'current %s', (t, v) => expect(parseCurrent(t)).toBe(v))
 test.each([['3.3', 3.3], ['18 V', 18], ['0', null], ['-5', null], ['3V3', null]])('voltage %s', (t, v) => expect(parseVoltage(t)).toBe(v))
+
+// ---- suggested currents, jumpers and the board ----
+const hint = (amps: number | null, why = 'its datasheet') => ({ amps, basis: 'datasheet' as const, why })
+const JP2: RailJumper = { ref: 'JP2', value: 'Jumper_2_Open', other: '+3V3_H7', drawn: 'open', state: 'bridged', set_by_user: false, conflict: false, ways: {}, board: 'U9' }
+const H7: RailSuggestions = {
+  rails: [
+    { net: '+3V3', ref_net: 'GND', voltage: 3.3, voltage_reason: 'from the net name', source: 'U1', source_reason: 'its output pin 1 is on this net', sources: [src('U1'), src('U2')],
+      loads: [load('U2', { current: hint(0.091) }), load('JP2', { kind: 'link', feeds: ['+3V3_H7'], current: hint(0.5) })], returns: [], jumpers: [JP2] },
+    { net: '+3V3_H7', ref_net: 'GND', voltage: 3.3, voltage_reason: 'from the net name', source: 'JP2', source_reason: 'series part', sources: [src('JP2')],
+      loads: [load('U9', { current: hint(0.5) })], returns: [], jumpers: [{ ...JP2, other: '+3V3' }] },
+  ],
+  skipped: [],
+}
+const H7_OPEN: RailSuggestions = {
+  ...H7, rails: [{ ...H7.rails[0], loads: [H7.rails[0].loads[0]], jumpers: [{ ...JP2, state: 'open', set_by_user: true }] }],
+}
+const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement
+
+test('a suggested current can be used as it is, and the project says that nobody confirmed it', async () => {
+  await open(null, H7)
+  expect([field('U2 current A').value, field('U2 current A').placeholder, field('JP2 current A').placeholder]).toEqual(['', '0.091', '0.5'])
+  fireEvent.click(button('Add +3V3')) // only the rail on screen, not every rail the suggestions complete
+  expect(rails().map((r) => r.net)).toEqual(['+3V3'])
+  expect(rails()[0].sinks).toEqual([{ ref: 'U2', current_a: 0.091, assumed: 'its datasheet' }, { ref: 'JP2', current_a: 0.5, assumed: 'the loads of +3V3_H7 together' }])
+})
+
+test('confirming or typing makes a current the user\'s own, and a jumper follows the loads behind it', async () => {
+  await open(null, H7)
+  fireEvent.click(button('Confirm U2 current'))
+  expect(field('U2 current A').value).toBe('0.091')
+  pick('+3V3_H7')
+  type('U9 current A', '0.3')
+  pick('+3V3')
+  expect(field('JP2 current A').placeholder).toBe('0.3')
+  fireEvent.click(button('Add 2 rails'))
+  expect(rails()[0].sinks).toEqual([{ ref: 'U2', current_a: 0.091 }, { ref: 'JP2', current_a: 0.3 }])
+})
+
+test('setting a jumper open asks the engine again, keeps what was typed and is stored with the rails', async () => {
+  await open(null, H7)
+  type('U2 current A', '0.05')
+  client.on('rails.suggest', H7_OPEN)
+  expect(screen.getByText(/U9 is a whole board/)).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('JP2 on your board'), { target: { value: 'open' } })
+  await waitFor(() => expect(screen.queryByLabelText('JP2 current A')).toBeNull())
+  expect(field('U2 current A').value).toBe('0.05')
+  expect(screen.queryByText(/U9 is a whole board/)).toBeNull()
+  fireEvent.click(button('Add +3V3'))
+  expect(store.getState().project!.jumpers).toEqual({ JP2: 'open' })
+})
+
+test('a three-way jumper offers its two positions', async () => {
+  const j: RailJumper = { ...JP2, ref: 'JP6', other: '', drawn: '', state: '', board: '', ways: { '1-2': ['+6V', '+3V3'], '2-3': ['+3V3', '+VIN'] } }
+  await open(null, { ...H7, rails: [{ ...H7.rails[0], jumpers: [j] }, H7.rails[1]] })
+  const options = [...(screen.getByLabelText('JP6 on your board') as HTMLSelectElement).options].map((o) => o.text)
+  expect(options).toEqual(['Choose…', '1-2: +6V ↔ +3V3', '2-3: +3V3 ↔ +VIN', 'Open'])
+})
+
+test('the board lights up what is being filled in, and a click on the board finds it here', async () => {
+  await open(null, H7)
+  const sel = () => { const { nets, parts } = store.getState().selection; return [nets, parts] }
+  expect(sel()).toEqual([['+3V3'], []])
+  fireEvent.focus(field('U2 current A'))
+  expect(sel()).toEqual([['+3V3'], ['U2']])
+  act(() => store.getState().select('part', 'U9')) // a part of the other rail
+  expect(screen.getByRole('option', { name: '+3V3_H7' }).getAttribute('aria-selected')).toBe('true')
+  expect(document.activeElement).toBe(field('U9 current A'))
+  act(() => store.getState().select('net', '/SDA', { part: 'U2' })) // a signal pad of a part: the part counts
+  expect(document.activeElement).toBe(field('U2 current A'))
+  expect(sel()).toEqual([['+3V3'], ['U2']])
+  act(() => store.getState().select('net', '+3V3_H7', { part: 'C5' })) // a pad of a part that is no load: its net counts
+  expect(screen.getByRole('option', { name: '+3V3_H7' }).getAttribute('aria-selected')).toBe('true')
+  act(() => store.getState().select('net', '/SDA'))
+  expect(screen.getByRole('status', { name: 'Board note' }).textContent).toContain('SDA is not a supply')
+})

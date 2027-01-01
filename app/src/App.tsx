@@ -112,11 +112,12 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
     sized.current = true
     platform.windowMode?.(panel ? (tree ? 'tree' : setup ? 'setup' : 'panel') : 'full').catch((e: unknown) => store.getState().logLine('warn', `window size not set: ${String(e)}`))
   }, [store, platform, panel, setup, tree])
-  const { railNet, board, project, hasPdn, linkState, crossProbe } = useApp(useShallow((s) => ({
+  const { railNet, board, project, hasPdn, hasBoard, linkState, crossProbe } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
     board: s.project ? `${liveCaption(s.project)} · ${s.project.board.layers.length} layers` : 'No board loaded',
     project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
     hasPdn: s.pdn.result !== undefined,
+    hasBoard: !!s.project?.board.board_id,
     linkState: s.link.state,
     crossProbe: s.crossProbe,
   })))
@@ -133,13 +134,13 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
             crossProbe={linkState === 'linked' || linkState === 'other-board' ? { on: crossProbe, onChange: (on) => store.getState().setCrossProbe(on) } : undefined} />
         )}
         left={<LeftPanel />}
-        right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : m.tab === 'view3d' ? <View3dSide /> : m.tab === 'si' ? <SiPanel /> : <RightPanel />}
+        rightWidth={setup && hasBoard ? 'clamp(440px, 34vw, 560px)' : undefined}
+        right={setup && hasBoard ? <RailSetupDialog docked /> : m.tab === 'pdn' && hasPdn ? <PdnSide /> : m.tab === 'view3d' ? <View3dSide /> : m.tab === 'si' ? <SiPanel /> : <RightPanel />}
         tabs={<Tabs active={m.tab} onChange={cmds.tab} railNet={railNet} />}
         center={<Centre tab={m.tab} />}
         dock={<Dock />}
         status={<StatusBar onRestart={cmds.restart} />} />
       <NoticeDialog />
-      <RailSetupDialog />
       <PowerTreeDialog />
       <SiSetupDialog />
       {pluginDialog && platform.kicad && <KicadPluginDialog kicad={platform.kicad} onClose={() => setPluginDialog(false)} onChanged={() => { void store.getState().refreshPlugin() }} />}

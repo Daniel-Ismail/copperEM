@@ -5,6 +5,7 @@ import { eng } from '../format'
 import type { Rail } from '../engine/types'
 import type { SwitchCompare } from '../store/store'
 import { Section, useRail } from './common'
+import { Assumed } from './Assumed'
 import { Hint } from './Hint'
 import { PowerTreeButton } from './PowerTreeDialog'
 import { PLACEHOLDER, POSITIVE, SPEC, SPECS, positive, str, type Spec } from './railFields'
@@ -172,7 +173,7 @@ function AnalysisSetupBody() {
     const ref = sinkVal(i, 'ref').trim(), cur = positive(sinkVal(i, 'current'))
     if (ref === '' || cur === null) return
     if (ref === rail.sinks[i].ref && cur === rail.sinks[i].current_a) { clearDraft(`sink.${i}.ref`); clearDraft(`sink.${i}.current`); return }
-    commitSinks(rail.sinks.map((s, k) => (k === i ? { ...s, ref, current_a: cur, ...(s.min_a === undefined ? {} : { min_a: Math.min(s.min_a, cur) }) } : s)))
+    commitSinks(rail.sinks.map(({ assumed, ...s }, k) => (k !== i ? { ...s, ...(assumed ? { assumed } : {}) } : { ...s, ref, current_a: cur, ...(s.min_a === undefined ? {} : { min_a: Math.min(s.min_a, cur) }) })))
   }
   const onKey = (blur: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter') blur() }
 
@@ -230,8 +231,8 @@ function AnalysisSetupBody() {
         {(['voltage', 'source', 'returnSource'] as const).map((k) => textField(SPEC[k]))}
         <Row k="sinks" label="Sinks" errors={errs('sinks')}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%' }}>
-            {rail.sinks.map((_, i) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {rail.sinks.map((s, i) => (
+              <div key={i} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
                 <input aria-label={`Sink ${i + 1} ref`} value={sinkVal(i, 'ref')} spellCheck={false} placeholder="e.g. U1" style={{ ...inputStyle, flex: '1 1 0' }}
                   onChange={(e) => setDraft(`sink.${i}.ref`, e.target.value)} onBlur={() => commitSink(i)} onKeyDown={onKey(() => commitSink(i))} />
                 <input aria-label={`Sink ${i + 1} current A`} value={sinkVal(i, 'current')} spellCheck={false} style={{ ...inputStyle, flex: '1 1 0' }}
@@ -239,6 +240,7 @@ function AnalysisSetupBody() {
                 <span style={{ color: 'var(--muted)', width: 10 }}>A</span>
                 <button type="button" className="ib" aria-label={`Remove sink ${i + 1}`} title="Remove sink"
                   style={{ width: 18, height: 18, flex: '0 0 18px', fontSize: 14 }} onClick={() => commitSinks(rail.sinks.filter((_, k) => k !== i))}>×</button>
+                {s.assumed && <div style={{ flex: '1 0 100%' }}><Assumed part={s.ref} why={s.assumed} onConfirm={() => commitSinks(rail.sinks.map(({ assumed, ...x }, k) => (k !== i && assumed ? { ...x, assumed } : x)))} /></div>}
               </div>
             ))}
             <button type="button" className="btn" aria-label="Add sink" style={{ height: 20, alignSelf: 'flex-start', padding: '0 8px', fontSize: 11 }}

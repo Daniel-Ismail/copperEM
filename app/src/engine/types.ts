@@ -70,11 +70,27 @@ export interface ClassifiedNet { net: string; cls: NetClass; rule: number; reaso
  */
 export interface RailSourceOption { ref: string; value: string; reason: string; on_ref_net: boolean; return_ref: string | null; return_reason: string }
 export interface RailReturnOption { ref: string; value: string; reason: string }
-/** A part on a suggested rail that may draw current. Never carries a current: the board file does not say it. */
+/** How a jumper is on the real board. */
+/** '1-2' and '2-3': the positions of a jumper between three nets, by its pads */
+export type JumperState = 'open' | 'bridged' | '1-2' | '2-3'
+/**
+ * A jumper on a rail. `other`: the net it joins this one to, '' for none (a three-way jumper set elsewhere). `drawn`: as in KiCad, '' when the
+ * symbol does not say; `state` '': a three-way jumper nobody has decided. `conflict`: both sides have a supply of their own. `ways`: of a
+ * three-way jumper, position -> the nets it joins. `board`: a whole board (a Nucleo) on it that may drive the supply itself.
+ */
+export interface RailJumper { ref: string; value: string; other: string; drawn: JumperState | ''; state: JumperState | ''; set_by_user: boolean; conflict: boolean; ways?: Partial<Record<JumperState, string[]>>; board?: string }
+/** A starting value for a load's current, never confirmed. `amps` null: none that would be safe; `why` says what to look up. */
+export interface CurrentHint { amps: number | null; basis: 'datasheet' | 'assumed'; why: string }
+/** A part on a suggested rail that may draw current. */
 export interface RailLoadOption {
   ref: string; value: string; kind: 'chip' | 'regulator' | 'connector' | 'link' | 'other'; reason: string; pads: number; on_ref_net: boolean
   /** false: probably draws no supply current here */
   likely: boolean
+  current?: CurrentHint | null
+  /** the nets it passes the supply on to (a link) or makes from it (a converter): their loads are its current */
+  feeds?: string[]
+  /** it makes them as a switching converter */
+  switching?: boolean
 }
 export interface RailSuggestion {
   net: string; ref_net: string | null
@@ -85,6 +101,7 @@ export interface RailSuggestion {
   loads: RailLoadOption[]
   /** the parts to choose a return source from, suggested ones first */
   returns: RailReturnOption[]
+  jumpers?: RailJumper[]
 }
 export interface RailSuggestions { rails: RailSuggestion[]; skipped: { net: string; reason: string }[] }
 
@@ -125,8 +142,11 @@ export interface Rail {
   source: { ref: string }
   /** the part whose return-net pads take the return current; absent = the source itself */
   return_source?: { ref: string }
-  /** `min_a`: the lowest current, used by the power tree's worst case (absent: 0 A) */
-  sinks: { ref: string; current_a: number; min_a?: number }[]
+  /**
+   * `min_a`: the lowest current, used by the power tree's worst case (absent: 0 A). `assumed`: where the current comes from
+   * while it is a suggestion the user has not confirmed; with one the rail is never signed off
+   */
+  sinks: { ref: string; current_a: number; min_a?: number; assumed?: string }[]
   port?: { ref: string }
   vrm?: { r_ohm: number; l_h: number; source?: string }
   /** project overrides per decap group (`esl_body_h` among them: the body ESL used with `computed_mount_l`) */
@@ -857,6 +877,8 @@ export interface ProjectInfo {
   tree?: PowerTree
   /** the project's `[si]`, absent without one */
   si?: SiSpec
+  /** the project's `[jumpers]`, absent without one */
+  jumpers?: Record<string, JumperState>
 }
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
@@ -867,7 +889,7 @@ export interface Methods {
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
-    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; tree?: PowerTree; si?: SiSpec; /** fail when the file exists */ create?: boolean }
+    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; tree?: PowerTree; si?: SiSpec; jumpers?: Record<string, JumperState>; /** fail when the file exists */ create?: boolean }
     result: { path: string; sha256: string }
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }
@@ -876,19 +898,19 @@ export interface Methods {
     result: ClassifiedNet[]
   }
   'rails.suggest': {
-    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string>; jumpers?: Record<string, JumperState> }
     result: RailSuggestions
   }
   'tree.detect': {
-    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string>; supply_ref?: string }
+    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string>; jumpers?: Record<string, JumperState>; supply_ref?: string }
     result: TreeProposal
   }
   'tree.check': {
-    params: { board_id: string; tree: PowerTree; rails: Rail[]; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    params: { board_id: string; tree: PowerTree; rails: Rail[]; overrides?: Record<string, NetClass>; netclasses?: Record<string, string>; jumpers?: Record<string, JumperState> }
     result: TreeCheck
   }
   'tree.run': {
-    params: { board_id: string; tree: PowerTree; rails: Rail[]; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    params: { board_id: string; tree: PowerTree; rails: Rail[]; overrides?: Record<string, NetClass>; netclasses?: Record<string, string>; jumpers?: Record<string, JumperState> }
     result: { job_id: string }
   }
   'tree.result': { params: { job_id: string }; result: TreeResult }
