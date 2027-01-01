@@ -530,6 +530,8 @@ class CheckEstimate:
     ringdown_s: float | None  # the longest predicted ring-down (predict_ringdown x RINGDOWN_FACTOR), None: none
     capped: bool  # it does not fit: its runs may be stopped by the time limit, then trusted above f_lo only
     mcells_per_s: float  # openEMS's speed on the run's own XML (probe_run): what the runs are estimated at
+    # s: the time its runs need to fit, FIT_MARGIN and every run's tail included (an equal share each, the longest's)
+    runs_need_s: float = 0.0
 
 
 def _with_straps(zb: Callable[[np.ndarray], np.ndarray], m: FwModel) -> Callable[[np.ndarray], np.ndarray]:
@@ -619,8 +621,9 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
     for hit in cached.values():
         f_lo = max(f_lo, hit.f_lo)
     rings = [t for t in predicted.values() if t is not None]
+    longest = max((FIT_MARGIN * _run_seconds(mesh, plan[k][0], mcps) + tail_s() for k in todo), default=0.0)
     return CheckEstimate(m.preset, mesh.cells, dt, max(plan[k][0] for k in excite), len(excite), len(cached),
-                         seconds, f_lo, fits, max(rings) if rings else None, not fits, float(mcps))
+                         seconds, f_lo, fits, max(rings) if rings else None, not fits, float(mcps), len(todo) * longest)
 
 
 def default_preset(estimates: Mapping[str, CheckEstimate | str],
@@ -936,6 +939,21 @@ def tail_s() -> float:
     return ABORT_GRACE_S + CANCEL_WAIT_S + POST_S
 
 
+def _checked(run: FwRun, f_top: float) -> bool:
+    """post.check_run, but a run it refuses because its time limit stopped it before the pulse driving it
+    (pulse_length) had passed says so: its signals still rise, which check_run alone calls a diverged run. One with NaN
+    or inf did diverge, whenever it stopped."""
+    try:
+        return check_run(run)
+    except FullwaveError:
+        pulse, t_end = pulse_length(f_top), float(run.t[-1]) if len(run.t) else 0.0
+        if run.ended != "time_cap" or t_end >= pulse or not (np.all(np.isfinite(run.u)) and np.all(np.isfinite(run.i))):
+            raise
+    raise FullwaveError(f"the time limit stopped the run (excitation {run.excite_name}) after {t_end * 1e9:.2g} ns of "
+                        f"simulated time, before its {pulse * 1e9:.2g} ns pulse had passed: nothing can be read from "
+                        "it; raise the time limit or use a coarser mesh")
+
+
 def _reusable(hit: FwRun | None, names: list[str], share: float | None) -> bool:
     """Whether a cached record serves a run: any but a time-capped one; that one only within a time limit whose
     share is no larger than the one it had (it could do no better)."""
@@ -1042,7 +1060,7 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
             run_excitation(exe, xml, work, threads, report, cancel, stop_db=s.stop_db, ports=len(names),
                            deadline=deadline, budget_s=share, f_fit=s.f_lo)
             run = cut_at_ringdown(read_run(work, names, k), s.stop_db)
-            run = replace(run, rung_down=check_run(run))
+            run = replace(run, rung_down=_checked(run, s.f_top))
             cache.put(key, k, run.u, run.i, t=run.t, names=run.names, dt=run.dt, steps=run.steps, ended=run.ended,
                       rung_down=run.rung_down, f_fit=run.f_fit, budget_s=run.budget_s)
         except FullwaveError as e:

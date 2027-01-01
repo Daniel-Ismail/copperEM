@@ -547,7 +547,7 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     mesh = FwMesh(x, y, z)
     if mesh.cells > cell_cap:
         raise FullwaveError(f"the full-wave mesh would have {len(x)} x {len(y)} x {len(z)} lines = {mesh.cells:,} "
-                            f"cells, over the cap of {cell_cap:,} cells: pick a region or a coarser mesh")
+                            f"cells, over the cap of {cell_cap:,} cells: the board is too large for it")
     check_shorts(m, mesh)
     m.notes[:] = [n for n in m.notes if not n.startswith(NOTE)]
     if plain is not None:

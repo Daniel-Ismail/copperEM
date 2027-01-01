@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../../board/overlays/Tag'
 import {
-  FULLWAVE_DEFAULT_LIMIT_S, isRefused, pdnModel, type FullwaveEstimateRow, type FullwavePreset, type FullwavePresetRow, type FullwaveResultWire, type PdnResult,
+  FULLWAVE_DEFAULT_LIMIT_S, isRefused, pdnModel, type FullwaveEstimateRow, type FullwavePreset, type FullwavePresetRow, type FullwaveRefusedRow, type FullwaveResultWire, type PdnResult,
 } from '../../engine/types'
 import { eng } from '../../format'
 import { isStale } from '../../nets/status'
 import { fmtEng } from '../../plots/axes'
 import { useApp, useAppStore } from '../../store/context'
-import { appliedCheck, selectedPreset, timeLimitOf, verdictOf, type FullwaveCancelled, type FullwaveRunning } from '../../store/fullwave'
+import { appliedCheck, isPointless, selectedPreset, selectedRow, timeLimitOf, verdictOf, type FullwaveCancelled, type FullwaveRunning, type FullwaveState } from '../../store/fullwave'
 
 const NAME: Record<FullwavePreset, string> = { fast: 'Fast', standard: 'Standard', fine: 'Fine' }
 
@@ -53,6 +53,11 @@ function Th({ label, unit, keep, num, title }: { label: string; unit?: string; k
   )
 }
 
+/** Why the rail was solved on the lumped model instead: the engine's own notes on it (the last one names the outcome). */
+function lumpedWhy(r: PdnResult): string[] {
+  return r.warnings.map((w) => (typeof w === 'string' ? w : w.text)).filter((t) => /legacy lumped model used$|: lumped model$/.test(t))
+}
+
 /**
  * The PDN tab's full-wave check (spec §6.4-§6.7, §7.3; R23.3): left, openEMS, the mode, the time limit, the mesh presets'
  * estimates and Run / Cancel; right, the check's progress, then its comparison with the 2D model, verdict and sign-off.
@@ -72,7 +77,10 @@ export function FullwavePanel({ r }: { r: PdnResult }) {
   if (!plane) {
     return (
       <div data-fullwave-panel style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-        Needs the plane model: the full-wave check compares with the 2D plane model
+        <div style={{ maxWidth: 760, padding: '0 16px', whiteSpace: 'normal', lineHeight: '18px' }}>
+          <div style={{ color: 'var(--text)' }}>Needs the plane model: the full-wave check compares with the 2D plane model</div>
+          {lumpedWhy(r).map((t) => <div key={t}>{t}</div>)}
+        </div>
       </div>
     )
   }
@@ -140,6 +148,18 @@ function OpenEmsStatus() {
   )
 }
 
+/** The selected preset's row when the limit would stop it with nothing to compare. */
+function pointlessRow(f: FullwaveState) {
+  const row = selectedRow(f)
+  return row && f.estimate && isPointless(row, f.estimate) ? row : undefined
+}
+
+/** The time limit (s) the selected preset needs, when it does not fit the one set. */
+function limitFor(f: FullwaveState): number | undefined {
+  const row = selectedRow(f)
+  return row && !row.fits ? row.limit_s : undefined
+}
+
 /** Mode, time limit, Estimate, Run and Cancel. */
 function Controls() {
   const store = useAppStore()
@@ -148,6 +168,7 @@ function Controls() {
     estimating: !!s.fullwave.estimating, busy: !!s.fullwave.running || !!s.fullwave.starting,
     cancelling: !!s.fullwave.running?.cancelling, canCancel: !!s.fullwave.running && !s.fullwave.running.cancelling, ending: !!s.fullwave.ending,
     current: !!s.pdn.result && !!s.pdn.jobId && !s.pdn.stale, estimated: !!s.fullwave.estimate, preset: selectedPreset(s.fullwave),
+    pointless: pointlessRow(s.fullwave) !== undefined, needs: limitFor(s.fullwave),
   })))
   const [draft, setDraft] = useState<string | null>(null)
   const shown = limitMin(st.limit)
@@ -167,8 +188,8 @@ function Controls() {
       : st.cancelling ? 'cancelling: the engine is ending the check'
         : st.busy ? 'a check is running' : st.ending ? 'the check stopped before is still ending in the engine'
           : st.estimating ? 'estimating' : !st.estimated ? 'estimate the check first'
-            : !st.preset ? 'pick a mesh preset' : `run the ${st.mode} check on the ${NAME[st.preset]} mesh`
-  const canRun = st.found && st.current && !st.busy && !st.ending && !st.estimating && st.estimated && !!st.preset
+            : !st.preset ? 'pick a mesh preset' : st.pointless ? 'the time limit is too short: nothing would be left to compare' : `run the ${st.mode} check on the ${NAME[st.preset]} mesh`
+  const canRun = st.found && st.current && !st.busy && !st.ending && !st.estimating && st.estimated && !!st.preset && !st.pointless
   return (
     <div role="toolbar" aria-label="Full-wave controls" data-nowrap style={{ ...ROW, flex: '0 0 30px', height: 30, borderBottom: '1px solid var(--line-soft)', background: 'var(--panel-head)' }}>
       <span style={{ color: 'var(--muted)' }}>Mode</span>
@@ -193,6 +214,11 @@ function Controls() {
       <button type="button" className="btn" disabled={!canEstimate} style={{ height: 22, flexShrink: 0 }}
         title={canEstimate ? 'Estimate each mesh preset: cells, runs, wall time and the lowest frequency within the limit' : runWhy}
         onClick={() => void store.getState().estimateFullwave()}>Estimate</button>
+      {st.needs !== undefined && !st.estimating && st.preset && (
+        <button type="button" className="btn" disabled={!canEstimate} style={{ height: 22, flexShrink: 0 }}
+          title={`Set the limit to what the whole ${NAME[st.preset]} check needs, with a margin. openEMS uses every processor core until it ends; Cancel stops it at any time`}
+          onClick={() => store.getState().setFullwaveTimeLimit(st.needs!)}>Use {limitMin(st.needs)} min</button>
+      )}
       <span style={{ flex: '1 1 auto' }} />
       <button type="button" className="btn" disabled={!canRun} title={runWhy} style={{
         height: 22, flexShrink: 0, ...(canRun ? { background: '#1F4E7A', borderColor: '#2E6CA6', color: '#EAF4FF' } : {}),
@@ -293,13 +319,14 @@ function Message() {
     if (f.estimateError) return { text: f.estimateError, tone: 'fail' as const }
     if (f.estimating) return { text: 'Estimating each preset: openEMS is timed on this machine the first time, about a minute', tone: 'muted' as const }
     if (s.pdn.stale && s.pdn.result) return { text: 'The board or rail changed: run the PDN analysis again, then estimate', tone: 'warn' as const }
+    if (e?.presets.every(isRefused)) return { text: 'openEMS cannot check this rail: the reason is on the right', tone: 'warn' as const }
     if (!e) return { text: 'Estimate the check to see each mesh preset\'s wall time within the limit', tone: 'muted' as const }
     if (row && !isRefused(row) && !row.fits) {
       const lim = `${limitMin(e.time_limit_s)} min`
       return {
-        text: row.f_lo_hz === null
-          ? `${NAME[row.preset]} does not fit the ${lim} limit: the check will stop at the limit and reach no valid frequency; raise the limit`
-          : `${NAME[row.preset]} does not fit the ${lim} limit: the check will stop at the limit and be valid only above ${fmtEng(row.f_lo_hz, 'Hz')}`,
+        text: isPointless(row, e)
+          ? `${NAME[row.preset]} cannot finish within ${lim}: nothing would be left to compare. It needs about ${hours(row.limit_s)}`
+          : `${NAME[row.preset]} does not fit the ${lim} limit: the check will stop at the limit and be valid only above ${fmtEng(row.f_lo_hz!, 'Hz')}`,
         tone: 'warn' as const,
       }
     }
@@ -313,21 +340,38 @@ function Message() {
   )
 }
 
+/** Minutes, and hours once they say more: `52 min`, `13 h`. */
+const hours = (s: number) => (s < 7200 ? `${Math.ceil(s / 60)} min` : `${(s / 3600).toFixed(s < 36_000 ? 1 : 0)} h`)
+
 // ---- right: progress, comparison, verdict ------------------------------------------------------------------------
 
 /** How the check stands in the sign-off (spec §7.3): applied, being applied, or why not. */
 interface SignoffState { stale: boolean; applying: boolean; applied: boolean; notApplied?: string }
 
+/** Every mesh preset refused: why, in full (a preset's row cuts it off), once when it is the same for all of them. */
+function Refused({ rows }: { rows: FullwaveRefusedRow[] }) {
+  const same = rows.every((r) => r.refused === rows[0].refused)
+  const lines = same ? rows[0].refused.split('; ') : rows.map((r) => `${NAME[r.preset]}: ${r.refused}`)
+  return (
+    <div role="note" aria-label="Why this rail cannot be checked" style={{ padding: '8px 12px', whiteSpace: 'normal', lineHeight: '18px', color: 'var(--text-2)' }}>
+      <div style={{ color: 'var(--warn)' }}>openEMS cannot check this rail on any mesh. Another mode or time limit does not change that.</div>
+      {lines.map((t) => <div key={t}>{t}</div>)}
+    </div>
+  )
+}
+
 function CheckPane() {
-  const { running, starting, error, failed, cancelled, result, mine, ending, ...so } = useApp(useShallow((s) => ({
+  const { running, starting, error, failed, cancelled, result, mine, ending, estimate, ...so } = useApp(useShallow((s) => ({
     running: s.fullwave.running, starting: !!s.fullwave.starting, error: s.fullwave.error, failed: !!s.fullwave.failed, cancelled: s.fullwave.cancelled,
-    result: s.fullwave.result, mine: s.fullwave.forPdnJob === s.pdn.jobId, ending: !!s.fullwave.ending,
+    result: s.fullwave.result, mine: s.fullwave.forPdnJob === s.pdn.jobId, ending: !!s.fullwave.ending, estimate: s.fullwave.estimate,
     // a check is stale with its PDN result: the board or rail changed (or the live board moved on)
     stale: s.fullwave.stale || isStale(s.pdn), applying: !!s.fullwave.applying, applied: !!appliedCheck(s), notApplied: s.fullwave.notApplied,
   })))
   const shown = result && mine ? result : undefined
   const busy = !!running || starting
   const idle = !busy && !error && !cancelled && !shown
+  const refused = estimate?.presets.filter(isRefused) ?? []
+  const blocked = refused.length > 0 && refused.length === estimate?.presets.length
   return (
     <>
       {busy && <Progress running={running} />}
@@ -339,7 +383,8 @@ function CheckPane() {
       {error && failed && !busy && <SignoffLine text="2D signs off: a check that failed is never applied" />}
       {cancelled && !busy && <Cancelled c={cancelled} />}
       {shown && !busy && <Result r={shown} so={so} />}
-      {idle && (
+      {idle && blocked && <Refused rows={refused} />}
+      {idle && !blocked && (
         <div style={{ flex: '1 1 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', padding: '0 12px', whiteSpace: 'nowrap', overflow: 'hidden' }}>
           {ending ? <span title="The engine runs one check at a time: Run waits until it has ended" style={LINE}>Ending the check stopped before…</span>
             : <span title="Until a check is run the 2D plane model signs off" style={LINE}>No full-wave check yet: estimate, pick a mesh preset, run</span>}

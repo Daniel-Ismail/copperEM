@@ -498,6 +498,24 @@ def test_concurrent_runs_of_one_excitation(fake, tmp_path, monkeypatch):
     assert _run_dirs(tmp_path / "runs") == []
 
 
+def test_a_run_stopped_inside_its_pulse_is_not_called_diverged():
+    """The demo board's Fine check within 45 min reaches 1.8 ns of its 5.8 ns pulse: still rising, it was reported as a
+    diverged openEMS run. It is the time limit's doing and says so. A run that grew with no time limit to blame, or
+    that holds a NaN, still reads diverged."""
+    def run(ended="time_cap", nan=False):
+        t = np.linspace(0.0, 1.8e-9, 400)
+        u = np.exp(-((t - 2.9e-9) / 0.97e-9) ** 2)[None]
+        if nan:
+            u[0, -1] = np.nan
+        return runner.FwRun(("U1",), 0, t, u, u, t[1], 400, ended)
+
+    with pytest.raises(FullwaveError, match="the time limit stopped the run .*U1.* before its 5.8 ns pulse"):
+        runner._checked(run(), 1e9)
+    for bad in (run(ended="max_steps"), run(nan=True)):
+        with pytest.raises(FullwaveError, match="diverged"):
+            runner._checked(bad, 1e9)
+
+
 @pytest.mark.parametrize(("mode", "why"), [("truncated", "truncated record"), ("nan", "diverged"),
                                            ("grow", "diverged")])
 def test_bad_record_not_cached(fake, tmp_path, monkeypatch, mode, why):

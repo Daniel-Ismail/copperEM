@@ -363,7 +363,7 @@ export function fakeFullwaveEstimate(mode: FullwaveMode = 'quick', time_limit_s 
     const f_lo_hz = fits ? p.fLo : share < 60 ? null : Number((p.fLo * (1.25 * p.runS) / share).toPrecision(3))
     return {
       preset, validated: p.validated, cells: p.cells, steps: p.steps, runs, cached_runs: cached, seconds: (runs - cached) * p.runS,
-      fits, capped: !fits, f_lo_hz, note: null,
+      fits, capped: !fits, f_lo_hz, limit_s: 60 * Math.ceil(((runs - cached) * 1.25 * p.runS + FW_FINISH_S + 120) / 60), note: null,
     }
   })
   const ok = rows.filter((r): r is FullwaveEstimateRow => !isRefused(r) && r.validated[0])
@@ -374,7 +374,7 @@ export function fakeFullwaveEstimate(mode: FullwaveMode = 'quick', time_limit_s 
       : `no preset can run: ${notOk.join('; ')}`
   const top = pick ?? null
   return {
-    job_id: o.job_id ?? 'p1', mode, time_limit_s, default: top ? top.preset : null, why, presets: rows,
+    job_id: o.job_id ?? 'p1', mode, time_limit_s, f_top_hz: 3e8, default: top ? top.preset : null, why, presets: rows,
     cells: top?.cells ?? null, steps: top?.steps ?? null, runs: top?.runs ?? null, seconds: top?.seconds ?? null,
     f_lo_hz: top?.f_lo_hz ?? null, cached_runs: top?.cached_runs ?? null,
   }
