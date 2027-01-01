@@ -58,7 +58,10 @@ export interface LayerGeometry {
   tracks: Track[]
   vias: Via[]
   pads: { ref: string; number: string; net: string; poly: [number, number][]; uuid: string }[]
+  /** the filled pours and planes; teardrops are not among them */
   zones: Zone[]
+  /** KiCad's teardrops, the widened ends of tracks: copper of their net (in `nets`), but no pour; absent from older engines */
+  teardrops?: Zone[]
   arcs: { net: string; points: [number, number][]; width: number; uuid: string }[]
 }
 

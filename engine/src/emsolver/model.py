@@ -177,6 +177,17 @@ class Zone:
     # per entry of outlines, that zone's pad connection; empty when unknown (a board built in code, a format without
     # it): the plane model then judges a pad's joint to its plate from the copper alone (pdn/plane/paths.py)
     connects: list[ZoneConnect] = field(default_factory=list)
+    # the rings of `filled` that KiCad drew as teardrops: copper of the net, but the widened end of a track, not a pour.
+    # An InitVar, so no field: the recorded window digests hash every field (dataclasses.replace carries it over)
+    teardrops: InitVar[frozenset[int]] = frozenset()
+
+    def __post_init__(self, teardrops):
+        object.__setattr__(self, "teardrops", frozenset(teardrops))
+
+    @property
+    def pours(self) -> list[list[Pt]]:
+        """The filled rings that are a pour or a plane: `filled` without the teardrops."""
+        return [r for k, r in enumerate(self.filled) if k not in self.teardrops]
 
 
 @dataclass(frozen=True)

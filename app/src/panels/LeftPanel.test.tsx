@@ -3,8 +3,9 @@ import { FakeClient } from '../store/fakeClient'
 import { createAppStore, type AppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
 import type { Platform } from '../platform/platform'
-import type { Rail } from '../engine/types'
+import type { Rail, Track } from '../engine/types'
 import { LeftPanel } from './LeftPanel'
+import { isGroundPlane } from './LayersPanel'
 
 // ---- stubs -----------------------------------------------------------------------------------------------------------
 
@@ -147,6 +148,20 @@ test('layer roles: PWR for the rail plane, GND for the reference net, signal oth
   expect(screen.getByText('L2 In1.Cu · GND')).toBeTruthy()
   expect(screen.getByText('L3 In2.Cu · PWR')).toBeTruthy()
   expect(screen.getByText('L4 B.Cu · signal')).toBeTruthy()
+})
+
+test('ground poured around the signals of a routing layer does not make it a ground plane', () => {
+  const pour = sq(0, 0, 100, 40), rings = { GND: ringsOf(pour), SIG: ringsOf(sq(0, 50, 100, 52)) }
+  const g = { layer: 'In4.Cu', nets: rings, vias: [], pads: [], arcs: [], tracks: [], zones: [{ net: 'GND', rings: [pour] }] }
+  expect(isGroundPlane(g, 'GND')).toBe(true)
+  const routed = { ...g, tracks: [{ net: 'SIG', start: [0, 51], end: [100, 51], width: 2, uuid: '' }] as Track[] }
+  expect(isGroundPlane(routed, 'GND')).toBe(false)
+  // its own stitching tracks do not count
+  expect(isGroundPlane({ ...routed, tracks: [{ ...routed.tracks[0], net: 'GND' }] }, 'GND')).toBe(true)
+  // the largest pour of the layer, but only a small part of its copper
+  const small = { ...g, nets: { ...rings, GND: ringsOf(sq(0, 0, 10, 4)) }, zones: [{ net: 'GND', rings: [sq(0, 0, 10, 4)] }] }
+  expect(isGroundPlane(small, 'GND')).toBe(false)
+  expect(isGroundPlane(undefined, 'GND')).toBe(false)
 })
 
 test('display panel: silkscreen and trace colour', async () => {

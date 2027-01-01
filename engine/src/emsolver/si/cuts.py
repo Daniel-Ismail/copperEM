@@ -41,7 +41,7 @@ def reference_nets(board: Board, overrides: dict | None = None, netclasses: dict
     cls = classify(board, overrides or {}, netclasses or {})
     area: dict[str, float] = {}
     for z in board.zones:
-        area[z.net] = area.get(z.net, 0.0) + sum(_shoelace(r) for r in z.filled)
+        area[z.net] = area.get(z.net, 0.0) + sum(_shoelace(r) for r in z.pours)
     return [n for n in board.nets if n and (is_ground(n) or (
         cls[n].cls != "switching" and area.get(n, 0.0) > 0
         and (cls[n].cls == "power" or area[n] > PLANE_AREA_MIN_M2)))]

@@ -211,6 +211,18 @@ def test_pour_connected_via():
     assert g is None and why == "not locally connected: no via to In1.Cu within 10 mm of C1.2"
 
 
+def test_teardrop_is_not_a_pour():
+    """A via inside a teardrop is reached along its track, with the track's width, not across a pour."""
+    pads, fp = _decap()
+    vias = [_via("VDD", -0.5, 0), _via("GND", 1.6, 0.2)]
+    tear = Zone("GND", "F.Cu", [_ring(0.6, -0.25, 1.6, 0.25)], teardrops=frozenset({0}))
+    g, why = mount_geometry(_board(pads, [fp], [_track("GND", (0.5, 0), (1.2, 0), 0.2), _track("GND", (1.2, 0), (1.6, 0.2), 0.2)],
+                                   vias, zones=[tear]),
+                            "C1", "VDD", "GND", PLANES)
+    assert why is None and g.ret.vias == (1,)
+    assert g.ret.escape_width_m == pytest.approx(0.2 * MM)
+
+
 def test_plated_pad_counts_as_via():
     pads, fp = _decap()
     tht = Pad("J1", "3", "VDD", ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), "circle", (-1.5 * MM, 0.0), (1.0 * MM, 1.0 * MM),

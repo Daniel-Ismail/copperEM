@@ -14,6 +14,8 @@ export interface GeometryIndex {
   uuidByVia: Map<string, string>
   /** via id -> its net */
   netByVia: Map<string, string>
+  /** `net\0layer` of every teardrop: a zone in KiCad, but no pour */
+  teardrops: Set<string>
   /** pad, track and arc uuid -> net */
   netByUuid: Map<string, string>
   /** `net\0layer` -> zone ids `<layer>#<index>`, and zone id -> {net, layer} */
@@ -26,7 +28,7 @@ export interface KicadRequest { uuids: string[]; zones: { net: string; layer: st
 export function buildIndex(geometry: Record<string, LayerGeometry>, footprints: Footprint[]): GeometryIndex {
   const idx: GeometryIndex = {
     partByUuid: new Map(), uuidByPart: new Map(), viaByUuid: new Map(), uuidByVia: new Map(), netByVia: new Map(),
-    netByUuid: new Map(), zonesByNetLayer: new Map(), zoneById: new Map(),
+    netByUuid: new Map(), zonesByNetLayer: new Map(), zoneById: new Map(), teardrops: new Set(),
   }
   for (const f of footprints) if (f.uuid) { idx.partByUuid.set(f.uuid, f.ref); idx.uuidByPart.set(f.ref, f.uuid) }
   let viasDone = false
@@ -38,6 +40,7 @@ export function buildIndex(geometry: Record<string, LayerGeometry>, footprints: 
       viasDone = true
       g.vias.forEach((v, i) => { if (v.uuid) { idx.viaByUuid.set(v.uuid, String(i)); idx.uuidByVia.set(String(i), v.uuid); idx.netByVia.set(String(i), v.net) } })
     }
+    for (const z of g.teardrops ?? []) idx.teardrops.add(`${z.net}\0${layer}`)
     g.zones.forEach((z, i) => {
       const id = `${layer}#${i}`, key = `${z.net}\0${layer}`
       idx.zoneById.set(id, { net: z.net, layer })
@@ -79,6 +82,8 @@ export function fromKicad(items: SelectionItem[], idx: GeometryIndex): Selection
     else if (it.kind === 'pad' || it.kind === 'track' || it.kind === 'arc') { const n = idx.netByUuid.get(it.uuid); if (n) nets.add(n) }
     else if (it.kind === 'via') { const v = idx.viaByUuid.get(it.uuid); if (v !== undefined) vias.add(v) }
     else if (it.kind === 'zone') for (const id of idx.zonesByNetLayer.get(`${it.net}\0${it.layer}`) ?? []) zones.add(id)
+    // a teardrop is no pour: it stands for its net
+    if (it.kind === 'zone' && it.net && !idx.zonesByNetLayer.has(`${it.net}\0${it.layer}`) && idx.teardrops.has(`${it.net}\0${it.layer}`)) nets.add(it.net)
   }
   return { nets: [...nets], parts: [...parts], zones: [...zones], vias: [...vias], isolate: false }
 }

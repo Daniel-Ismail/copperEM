@@ -797,7 +797,7 @@ def _travels(board: Board, sig: Signal, spec: SiSpec, per_m, edge_delay) -> None
             one = by_ref.get(a or b, [])
             far = [t for r, pads in by_ref.items() if r != (a or b) and (t := shortest(one, pads)) is not None]
             sig.between[a, b] = max(far, key=lambda t: t.path.length, default=None)
-    zones = {z.net for z in board.zones if z.filled}
+    zones = {z.net for z in board.zones if z.pours}
     for i in range(len(g.pads)):
         p = g.pads[i]
         if i not in joined[first]:

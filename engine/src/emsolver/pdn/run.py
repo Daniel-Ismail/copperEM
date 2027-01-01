@@ -88,9 +88,9 @@ def _shoelace(ring) -> float:
 
 
 def find_plane_zone(board: Board, net: str) -> Zone | None:
-    """The net's largest filled zone: its layer is the plane layer, its bounding box the cavity."""
-    zones = [z for z in board.zones if z.net == net and z.filled]
-    return max(zones, key=lambda z: sum(_shoelace(r) for r in z.filled)) if zones else None
+    """The net's largest filled zone (teardrops are none): its layer is the plane layer, its bounding box the cavity."""
+    zones = [z for z in board.zones if z.net == net and z.pours]
+    return max(zones, key=lambda z: sum(_shoelace(r) for r in z.pours)) if zones else None
 
 
 def _plane_zones(board: Board, net: str, ref_net: str) -> tuple[Zone | None, Zone | None]:
@@ -101,7 +101,7 @@ def _plane_zones(board: Board, net: str, ref_net: str) -> tuple[Zone | None, Zon
         return None, None
     st = board.stackup
     li = st.index(plane_zone.layer)
-    refs = [z for z in board.zones if z.net == ref_net and z.filled and z.layer != plane_zone.layer]
+    refs = [z for z in board.zones if z.net == ref_net and z.pours and z.layer != plane_zone.layer]
     if not refs:
         return plane_zone, None
     return plane_zone, min(refs, key=lambda z: (abs(st.index(z.layer) - li), st.index(z.layer)))
@@ -135,11 +135,11 @@ def find_plane_and_layers(board: Board, net: str, ref_net: str, port_ref: str
     st = board.stackup
     li = st.index(plane_zone.layer)
     lj = st.index(ref_zone.layer)
-    pts = np.array([p for r in plane_zone.filled for p in r])
+    pts = np.array([p for r in plane_zone.pours for p in r])
     x0, y0 = pts.min(axis=0)
     x1, y1 = pts.max(axis=0)
     a, b = x1 - x0, y1 - y0
-    area = sum(_shoelace(r) for r in plane_zone.filled)
+    area = sum(_shoelace(r) for r in plane_zone.pours)
     if area < IRREGULAR_FILL * a * b:
         warnings.append(Note(f"cavity: rectangular approximation of irregular plane ({area / (a * b) * 100:.0f} % "
                              "of its bounding box is copper)", UNVALIDATED))

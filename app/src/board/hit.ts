@@ -95,7 +95,9 @@ type Seg = { a: Pt; b: Pt; hw: number; net: string; index: number }
 type PadItem = { ref: string; number: string; net: string; poly: Pt[]; box: Box }
 type ZoneItem = { id: string; net: string; rings: Pt[][]; box: Box }
 type ViaItem = { v: Via; index: number }
-type LayerIndex = { segs: Grid<Seg>; pads: Grid<PadItem>; zones: Grid<ZoneItem>; zoneList: ZoneItem[] }
+/** How far from a point in a teardrop its track is looked for (KiCad's teardrops are at most 2 mm wide by default). */
+const TEARDROP_REACH_MM = 2
+type LayerIndex = { teardrops: Grid<ZoneItem>; segs: Grid<Seg>; pads: Grid<PadItem>; zones: Grid<ZoneItem>; zoneList: ZoneItem[] }
 
 export type HitOptions = {
   /** Footprint layers whose parts are hittable. Default: `[layer]` on F.Cu/B.Cu, none on inner layers. */
@@ -129,7 +131,7 @@ export class HitIndex {
     const addNet = (net: string, b: Box) => this.nets.set(net, grow(this.nets.get(net) ?? b, b))
     let viasDone = false
     for (const [layer, g] of Object.entries(geom)) {
-      const li: LayerIndex = { segs: new Grid(), pads: new Grid(), zones: new Grid(), zoneList: [] }
+      const li: LayerIndex = { teardrops: new Grid(), segs: new Grid(), pads: new Grid(), zones: new Grid(), zoneList: [] }
       const addSeg = (a: Pt, b: Pt, w: number, net: string, index: number) => {
         const hw = w / 2
         const s: Seg = { a, b, hw, net, index }
@@ -154,6 +156,12 @@ export class HitIndex {
         li.zones.add(item, box.x0, box.y0, box.x1, box.y1)
         addNet(z.net, box)
       })
+      for (const z of g.teardrops ?? []) {
+        for (const r of z.rings) { // one item per teardrop: together they reach across the board
+          const box = bboxOf([r])
+          li.teardrops.add({ id: '', net: z.net, rings: [r], box }, box.x0, box.y0, box.x1, box.y1)
+        }
+      }
       for (const [net, rings] of Object.entries(g.nets)) {
         for (const r of rings) addNet(net, bboxOf([r.outer]))
       }
@@ -240,6 +248,8 @@ export class HitIndex {
       }
     })
     if (track) return track
+    const end = this.teardropHit(layer, x, y, noPours, hidden)
+    if (end) return end
 
     let pad: Hit | null = null
     li.pads.query(x, y, x, y, (p) => {
@@ -249,6 +259,26 @@ export class HitIndex {
       }
     })
     return pad
+  }
+
+  /** A teardrop is the widened end of a track: a hit on it is a hit on the nearest track of its net. */
+  private teardropHit(layer: string, x: number, y: number, noPours: boolean, hidden: (net: string) => boolean): Hit | null {
+    const li = this.layers.get(layer)!
+    let net: string | null = null
+    li.teardrops.query(x, y, x, y, (z) => {
+      if (net === null && !hidden(z.net) && x >= z.box.x0 && x <= z.box.x1 && y >= z.box.y0 && y <= z.box.y1
+        && z.rings.some((r) => insideEvenOdd([r], x, y)) && !(noPours && this.inPour(layer, z.net, x, y))) net = z.net
+    })
+    if (net === null) return null
+    let track: Hit | null = null
+    let best = Infinity
+    li.segs.query(x - TEARDROP_REACH_MM, y - TEARDROP_REACH_MM, x + TEARDROP_REACH_MM, y + TEARDROP_REACH_MM, (s) => {
+      if (s.net !== net) return
+      const c = closestOnSeg(x, y, s.a, s.b)
+      const d = Math.hypot(x - c[0], y - c[1])
+      if (d < best) { best = d; track = { kind: 'track', net: s.net, layer, index: s.index } }
+    })
+    return track
   }
 
   /** (x, y) lies in a pour of `net` on `layer`. */

@@ -115,7 +115,8 @@ def _width_across(geom, d: tuple[float, float]) -> float:
 
 
 def _fills(board: Board, layer: str, net: str) -> list:
-    """The filled polygons of `net` on `layer`, repaired (is_valid / buffer(0)), cached on the board per (layer, net)
+    """The poured polygons of `net` on `layer` (no teardrops: a via in one is reached along its track), repaired
+    (is_valid / buffer(0)), cached on the board per (layer, net)
     (as geometry._shapes: Board is frozen, the cache goes with the instance)."""
     cache = board.__dict__.get(_FILLS_KEY)
     if cache is None:
@@ -124,7 +125,7 @@ def _fills(board: Board, layer: str, net: str) -> list:
     if got is None:
         got = []
         for z in _shapes(board).zones.get((layer, net), ()):
-            for ring in z.filled:
+            for ring in z.pours:
                 if len(ring) < 3:
                     continue
                 fill = Polygon(ring)
