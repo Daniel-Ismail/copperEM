@@ -52,6 +52,8 @@ PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV
 SOM_5V0's GND return did not converge in that engine: its worst rise still changes by 4.4 % at the last refinement
 (limit 2 %). The fine-grid check added since finds the change to come from the pads of U48, and 0.8 % left with finer
 cells there, so the return now counts as converged, with a caution that says so. The rise itself is unchanged.
+Since gaps narrower than a cell keep the copper apart (`dc/pieces.py`), SOM_5V0's drop reads 44.0 mV instead of 43.9 mV
+(cells an eighth as large give 44.0 mV); the other two rails change by less than 0.1 %, and 0.5 % is left in that check.
 
 Exit code 1: SOM_5V0's and PS_1V2's PDN fail their targets with default decap and VRM models. PS_3V3's |Z| is within
 its target, and its PDN line reads NOT SIGNED OFF (as its report does): its decap and VRM models and its net class are

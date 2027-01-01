@@ -3,7 +3,8 @@ terminal handling and the sparse solve.
 
 Model (see docs/superpowers/specs/2026-12-12-em-solver-design.md):
 * one node per grid cell that has copper on one of its faces or coverage >= MIN_COVERAGE, on a
-  grid shared by all layers;
+  grid shared by all layers; a cell that holds two pieces of copper with a gap between them has a
+  node for each (dc/pieces.py), so a gap narrower than a cell still separates them;
 * link conductance between adjacent cells from the copper on their shared face (cut-cell finite
   volumes): G = sigma * t * L_face / h. For a straight track at any angle theta the x-links give
   cos^2(theta) and the y-links sin^2(theta) of the track's conductance per length, so the
@@ -33,6 +34,7 @@ from ..geometry import net_copper, pad_polygon
 from ..model import Board, Pad
 from ..notes import CAUTION, UNVALIDATED, Note
 from .grid import LayerGrid, grid_shape, rasterize
+from .pieces import Split, split_cells, split_links
 from .vias import via_attachments
 
 MAX_CELLS_PER_LAYER = 2_000_000
@@ -218,6 +220,8 @@ class Network:
     b: np.ndarray
     gl: np.ndarray
     link_masks: list[np.ndarray]
+    face_of: np.ndarray  # per in-plane link: the cell face it crosses, counted through link_masks
+    split: Split  # the cells that hold several pieces of copper
     n_inplane: int  # the first links are in-plane, then the via attachments' extra links, then the barrels
     n_extra: int
     barrel_info: list[tuple[str, float, float, str, str, str]]
@@ -290,10 +294,15 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
         la.append(ia)
         lb.append(ib)
         lg.append(sigma * t * face)
-    n_inplane = sum(len(x) for x in la)
-    att = via_attachments(board, net, layers, grids, node_index, n, sigma, rho / sigma_scale)
-    n += att.n_aux  # aux nodes (Peaceman via attachments) follow the cells
-    cov_flat = np.concatenate([cov_flat, np.zeros(att.n_aux)])
+    x_link = np.concatenate([np.full(len(x), k % 2 == 0) for k, x in enumerate(la)])
+    split = split_cells(polys, grids, node_index, MIN_FACE)
+    pa, pb, pg, face_of = split_links(split, np.concatenate(la), np.concatenate(lb), np.concatenate(lg), x_link)
+    la, lb, lg = [pa], [pb], [pg]
+    n_inplane = len(pa)
+    n = len(split.cell_of)  # the extra pieces follow the cells
+    att = via_attachments(board, net, layers, grids, node_index, n, sigma, rho / sigma_scale, split=split)
+    n += att.n_aux  # then the aux nodes (Peaceman via attachments)
+    cov_flat = np.concatenate([cov_flat[split.cell_of] * split.share, np.zeros(att.n_aux)])
     for links in (att.extra, att.barrel):
         if links:
             ea, eb, eg = zip(*links)
@@ -310,6 +319,11 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
     cell_pad = np.full(n, -1, dtype=np.int64)  # raw node -> index into term_polys
     term_polys: list = []
 
+    def under(pad: Pad) -> np.ndarray:
+        poly = pad_polygon(pad)
+        cells = _pad_cells(pad, layers, grids, node_index)
+        return np.unique(np.array([split.node_at(c, poly) for c in cells.tolist()], dtype=np.int64))
+
     def _mark(pad: Pad, cells: np.ndarray) -> None:
         term_polys.append(pad_polygon(pad))
         cell_pad[cells] = len(term_polys) - 1
@@ -319,7 +333,7 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
         raise DcSetupError(f"source {rail.source.ref} has no pad on net {net!r}")
     src_lists = []
     for p in src_pads:
-        cells = _pad_cells(p, layers, grids, node_index)
+        cells = under(p)
         _mark(p, cells)
         src_lists.append(cells)
     src_cells = np.unique(np.concatenate(src_lists))
@@ -354,7 +368,7 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
             raise DcSetupError(f"sink {t.ref} has no pad on net {net!r}")
         per_pad = (t.current or 0.0) / len(pads)
         for p in pads:
-            cells = _pad_cells(p, layers, grids, node_index)
+            cells = under(p)
             if len(cells) == 0:
                 raise DcSetupError(f"sink {t.ref} pad {p.number}: no copper of {net!r} under it on the solve grid")
             gid = next_id
@@ -405,7 +419,8 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
         sink_groups = [(ref, num, find(gid), cur) for ref, num, gid, cur in sink_groups]
     S = find(S)
 
-    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h)
+    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h,
+                              split.cell_of)
 
     # reduce: Laplacian over groups
     uniq, inv = np.unique(group, return_inverse=True)
@@ -441,7 +456,7 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
         warnings.append(Note(f"parts whose pads share copper on {net} were solved as one point: {some}"
                              + (f" and {len(joined) - 3} more" if len(joined) > 3 else ""), CAUTION))
 
-    return Network(layers, grids, h, node_index, sigma, a, b, gl, link_masks, n_inplane, n_extra, att.barrel_info, uniq,
+    return Network(layers, grids, h, node_index, sigma, a, b, gl, link_masks, face_of, split, n_inplane, n_extra, att.barrel_info, uniq,
                    inv, L, s_red, live, sink_groups, warnings)
 
 
@@ -490,7 +505,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
                 x[unk] = solve(b_col[unk])
                 column_drops[:, k] = -x[rows]
     if len(unk):
-        x0 = _guess_vector(guess, layers, grids, node_index, inv, m_red)[unk] if guess is not None else None
+        x0 = _guess_vector(guess, layers, grids, node_index, inv, m_red, net.split.cell_of)[unk] if guess is not None else None
         u_red[unk], iterations, net.amg = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
     v_red = v_s + u_red
     v = v_red[inv]
@@ -510,6 +525,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     # I_face / L_face; a cell takes the flux-weighted mean over its two x faces and two y faces
     u = u_red[inv]
     i_link = gl * (u[a] - u[b])
+    i_face = np.bincount(net.face_of, i_link[:n_inplane], minlength=sum(int(m.sum()) for m in link_masks))
     j_maps, jx_maps, jy_maps = [], [], []
     off_l = 0
     for li, g in enumerate(grids):
@@ -518,7 +534,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             m = link_masks[2 * li + k]
             cnt = int(m.sum())
             cur = np.zeros(m.shape)
-            cur[m] = i_link[off_l:off_l + cnt]
+            cur[m] = i_face[off_l:off_l + cnt]
             off_l += cnt
             length = np.where(m, face.astype(np.float64) * h, 0.0)
             i_sum, l_sum = np.zeros((ny, nx)), np.zeros((ny, nx))
@@ -552,7 +568,7 @@ def _reduced(uniq: np.ndarray, gid: int) -> int:
     return k
 
 
-def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h) -> None:
+def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h, cell_of) -> None:
     """Boundary correction for links leaving a terminal (in place on g).
 
     A terminal pad is an equipotential region, but its potential lives at the centres of the
@@ -569,17 +585,18 @@ def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, no
     o_node = np.where(ta[edge], b[edge], a[edge])
     li, iy, ix = np.unravel_index(np.flatnonzero(node_index.ravel() >= 0), node_index.shape)
     # node ids are assigned densely in raw-major order, so the k-th cell that is a node has id k
+    t_node, o_node, t_pad = cell_of[t_node], cell_of[o_node], cell_pad[t_node]
     g0 = grids[0]
     cx = g0.x0 + (ix + 0.5) * h
     cy = g0.y0 + (iy + 0.5) * h
     lines = shapely.linestrings(np.stack([np.stack([cx[t_node], cy[t_node]], 1),
                                           np.stack([cx[o_node], cy[o_node]], 1)], 1))
-    polys = np.array(term_polys, dtype=object)[cell_pad[t_node]]
+    polys = np.array(term_polys, dtype=object)[t_pad]
     d = shapely.length(shapely.intersection(lines, polys))
     g[edge] *= h / (h - np.minimum(d, 0.9 * h))
 
 
-def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> np.ndarray:
+def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red, cell_of) -> np.ndarray:
     """Potentials (relative to the source) of `guess`, sampled at this grid's nodes, per reduced node.
     Bilinear between the coarse cell centres that are nodes; where none of the four is, 0."""
     n = len(inv)
@@ -604,6 +621,7 @@ def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> n
             num += w * val[k]
             den += w * okf[k]
         u0[idx[jj, ii]] = -np.divide(num, den, out=np.zeros_like(num), where=den > 1e-9)
+    u0[:len(cell_of)] = u0[cell_of]
     cnt = np.bincount(inv, minlength=m_red)
     return np.bincount(inv, weights=u0, minlength=m_red) / np.maximum(cnt, 1)
 

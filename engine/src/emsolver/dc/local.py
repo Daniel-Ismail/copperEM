@@ -22,9 +22,7 @@ The sizes of both are added, never offset against each other, and the sum must s
 of the copper passes a halving of its cells, and the reported drop itself (still the last board solve's) is within the
 tolerance of the finer result. The part outside the windows is held to a quarter of the tolerance.
 
-One error a halving can miss entirely: two pieces of the net closer together than a cell share that cell and are joined
-by it, until the cells get smaller than the gap. Cells where that can happen are found from the copper's own outline, and
-outside the windows no such gap may carry GAP_CURRENT of a checked load's current or more. Anything the check cannot do leaves the result not converged.
+Anything the check cannot do leaves the result not converged.
 """
 
 from __future__ import annotations
@@ -33,7 +31,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.ndimage import label
 from shapely import box
 
 from ..geometry import pad_polygon
@@ -45,7 +42,6 @@ from .vias import _barrels
 MARGIN_CELLS = 32  # copper around the pads taken into a window, in cells of the last solve
 NUDGE = 12  # a window's side moves outward by up to this many cell pairs to stay clear of vias
 OUTSIDE_SHARE = 0.25  # of the tolerance: the most that may come from copper outside the windows (random boards, tests)
-GAP_CURRENT = 0.05  # random boards: 12 % and up where a bridged gap made the drop wrong; under 1 % on real boards
 NEAR_WORST = 0.9  # loads whose drop is at least this share of the worst one are checked
 MAX_LOADS = 6
 MAX_WINDOW_CELLS = 250_000  # per layer, for a window's finest grid: around a pad of 70 cells or more, h/8 alone is solved
@@ -60,16 +56,14 @@ class LocalCheck:
     inside: float  # change inside the windows, from the last solve's grid to the finer ones
     outside: float  # change of everything else between the last two board solves
     mismatch: float  # how far the windows miss the board solve's share on its own grid, and current that lost its copper
-    gap: float  # largest current across one gap the cells bridge outside the windows, as a share of the load's
     grid_delta: float  # the whole board's change at the last refinement (what failed the tolerance)
     h: float  # finest cell size used in every window, m
     refs: tuple[str, ...]  # the parts the windows are around
 
     def settled(self, tol: float) -> bool:
         """Whether the drop is settled within `tol`. The copper outside the windows must have moved far less than that: it
-        was refined only once, and a neck there can move more at the next halving than at this one. Nor may a gap that the
-        cells cannot see matter there."""
-        return self.delta < tol and self.outside < tol * OUTSIDE_SHARE and self.gap < GAP_CURRENT
+        was refined only once, and a neck there can move more at the next halving than at this one."""
+        return self.delta < tol and self.outside < tol * OUTSIDE_SHARE
 
 
 @dataclass(frozen=True)
@@ -126,12 +120,8 @@ def _check(board, rail, coarse, fine, net_cu, grid_delta) -> LocalCheck:
         solve = spd_solver(net2.L[unk][:, unk].tocsr(), RTOL, net2.amg)
         flows = {k: pool.submit(flow, k) for k in worst}
         levels = {w: {s: f.result() for s, f in sorted(by.items(), reverse=True)} for w, by in levels.items()}
-        bridged = pool.submit(_bridging, fine, net_cu)
         flows = {k: f.result() for k, f in flows.items()}
-    bridged = bridged.result()
-    currents = {t.ref: t.current for t in rail.sinks}
     for ref, k in zip(near, worst):
-        gap = _gap_current(bridged, windows[k]) / currents[ref]
         uk = flows[k]
         inside = mismatch = 0.0
         moved = fine.load_drops[ref] - coarse.load_drops[ref]
@@ -145,41 +135,9 @@ def _check(board, rail, coarse, fine, net_cu, grid_delta) -> LocalCheck:
             h = max(h, min(c) * fine.h)
         d = fine.max_drop
         found.append(LocalCheck((inside + abs(moved) + mismatch) / d, inside / d, abs(moved) / d, mismatch / d,
-                                gap, grid_delta, h, (rail.source.ref, *near)))
-    top = {name: max(getattr(f, name) for f in found) for name in ("delta", "inside", "outside", "mismatch", "gap", "h")}
+                                grid_delta, h, (rail.source.ref, *near)))
+    top = {name: max(getattr(f, name) for f in found) for name in ("delta", "inside", "outside", "mismatch", "h")}
     return replace(found[0], **top)
-
-
-def _bridging(sol: DcSolution, net_cu: dict, sub: int = 4) -> list[np.ndarray]:
-    """Per layer (ny, nx): the current across gaps inside single cells, A. A cell that holds both sides of a gap in the
-    copper, along x or along y, joins them: what it carries in that direction is counted."""
-    out = []
-    for g, jx, jy in zip(sol.grids, sol.jx, sol.jy):
-        e = _edges(net_cu[g.layer])
-        total = np.zeros((g.ny, g.nx))
-        for edges, a0, b0, j in ((e, g.x0, g.y0, jx), (e[:, [1, 0, 3, 2]], g.y0, g.x0, jy.T)):
-            m = np.zeros(j.shape, dtype=bool)
-            k, xa, xb = _intervals(edges, b0 + g.h / sub / 2, g.h / sub, j.shape[0] * sub)
-            near = (k[1:] == k[:-1]) & (xa[1:] - xb[:-1] > 1e-9)
-            c0, c1 = (np.floor((x[near] - a0) / g.h).astype(np.int64) for x in (xb[:-1], xa[1:]))
-            m[k[:-1][near][c0 == c1] // sub, c0[c0 == c1]] = True
-            cur = np.where(m, np.abs(j), 0.0) * g.h
-            total += cur if edges is e else cur.T
-        out.append(total)
-    return out
-
-
-def _gap_current(bridged: list[np.ndarray], windows: list[_Window]) -> float:
-    """The largest current across one gap outside `windows`, A: summed over the touching cells that bridge it."""
-    top = 0.0
-    for cur in bridged:
-        cur = cur.copy()
-        for w in windows:
-            cur[w.j0:w.j1, w.i0:w.i1] = 0.0
-        groups, n = label(cur > 0, structure=np.ones((3, 3)))
-        if n:
-            top = max(top, float(np.bincount(groups.ravel(), cur.ravel())[1:].max()))
-    return top
 
 
 def _row(net: Network, k: int) -> int:

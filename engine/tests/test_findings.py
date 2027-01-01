@@ -35,7 +35,7 @@ def test_demo_dc_fails_drop_at_u1(demo_board, demo_spec, demo_dc):
     ys = [p.center[1] * 1e3 for p in u1]
     assert min(xs) <= drop[0].at_mm[0] <= max(xs) and min(ys) <= drop[0].at_mm[1] <= max(ys)
     assert drop[0].why and drop[0].fix and drop[0].layer in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
-    assert "U1" in drop[0].why and "35.5 mV" in drop[0].why
+    assert "U1" in drop[0].why and "35.6 mV" in drop[0].why
     assert drop[0].layer in drop[0].fix and "via " in drop[0].fix and "mm" in drop[0].fix
 
 

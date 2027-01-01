@@ -248,7 +248,10 @@ def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: i
     for k in range(400):
         vias.append(Via("N", (5e-3 + (k % 20) * 0.5e-3, 5e-3 + (k // 20) * 0.5e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
     if with_gnd:
-        zones.append(Zone("GND", "In1.Cu", [fracture(plane)]))
+        # the antipads keep clear of the GND balls' vias (1 mm): one of them would otherwise cut G6_0 off its plane by 14 um
+        field = _box(77.4e-3, 60.4e-3, 83e-3, 66e-3).buffer(1e-3)
+        gnd = plane.union(unary_union([p for p in holes if p.intersects(field)]))
+        zones.append(Zone("GND", "In1.Cu", [fracture(gnd)]))
         pads.append(Pad("U3", "2", "GND", ("F.Cu",), "rect", (20.75e-3, 8e-3), (6e-3, 6e-3), 0.0))
         for _ in range(400):
             x, y = rng.uniform(5e-3, size - 5e-3, 2)
