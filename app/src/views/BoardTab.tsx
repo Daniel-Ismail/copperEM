@@ -5,6 +5,7 @@ import { BoardView } from '../board/BoardView'
 import type { BoardRenderer } from '../board/renderer'
 import { useApp, useAppStore } from '../store/context'
 import type { ViewState } from '../store/store'
+import { SiBar } from './SiBar'
 
 const OVERLAYS: { id: ViewState['overlay']; label: string }[] = [
   { id: 'none', label: 'Layout only' },
@@ -62,6 +63,7 @@ export function BoardTab({ rendererFactory }: { rendererFactory?: (c: HTMLCanvas
   const store = useAppStore()
   const { overlay, colormap, scale } = useApp(useShallow((s) => ({ overlay: s.view.overlay, colormap: s.view.colormap, scale: s.view.scale })))
   const caption = useApp((s) => railCaption(s.project?.rails[s.activeRail]))
+  const si = useApp((s) => s.tab === 'si')
   const setView = (p: Partial<ViewState>) => store.getState().setView(p)
   return (
     <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
@@ -69,6 +71,7 @@ export function BoardTab({ rendererFactory }: { rendererFactory?: (c: HTMLCanvas
         flex: '0 0 30px', height: 30, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 10, padding: '0 10px',
         background: 'var(--panel-head)', borderBottom: '1px solid var(--line-soft)', whiteSpace: 'nowrap', overflow: 'hidden',
       }}>
+        {si ? <SiBar /> : <>
         <span style={{ color: 'var(--muted)' }}>Overlay</span>
         <div role="radiogroup" aria-label="Overlay" style={{ display: 'flex', flex: '0 0 auto', gap: 1, padding: 2, background: '#111316', border: '1px solid var(--line)', borderRadius: 3 }}>
           {OVERLAYS.map((o) => (
@@ -88,6 +91,7 @@ export function BoardTab({ rendererFactory }: { rendererFactory?: (c: HTMLCanvas
           </select>
         </label>
         <RailCaption text={caption} />
+        </>}
       </div>
       <div style={{ position: 'relative', flex: '1 1 auto', minHeight: 0 }}>
         <BoardView rendererFactory={rendererFactory} />

@@ -1,9 +1,10 @@
 // 2-D canvas layer drawn over the WebGL copper: board edge, footprint silkscreen boxes with refdes, and the
 // outlines of selected / hovered parts and pours. Line widths stay in CSS px at any zoom.
-import type { Footprint } from '../engine/types'
+import type { Footprint, SiPiece } from '../engine/types'
 import { SILKSCREEN } from '../theme/layers'
 import { worldToScreen, type Box, type Camera } from './camera'
 import { layoutRefdes, MAX_LABEL_PX, type LabelPart } from './labels'
+import { drawSi, type SiScene } from './siDraw'
 import { fpBox } from './view'
 
 const EDGE = '#D0D2CD' // KiCad default theme Edge.Cuts
@@ -29,6 +30,8 @@ export type DecorInput = {
   selZones: [number, number][][][]
   hoverBox: Box | null
   hoverRings: [number, number][][] | null
+  /** the signal integrity colouring, drawn over the copper and under the silkscreen */
+  si?: { scene: SiScene; layers: string[]; visible: Record<string, boolean>; active: string; pick: SiPiece | null } | null
 }
 
 
@@ -110,6 +113,8 @@ export function drawDecor(ctx: CanvasRenderingContext2D, d: DecorInput): void {
     ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke()
     ctx.setLineDash([])
   }
+
+  if (d.si) drawSi(ctx, d.si.scene, { cam, w, h, ...d.si })
 
   if (d.outline.length > 2) {
     ctx.beginPath(); ring(d.outline)

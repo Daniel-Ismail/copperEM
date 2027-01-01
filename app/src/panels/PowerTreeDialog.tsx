@@ -38,7 +38,7 @@ export function PowerTreeDialog() {
 function Dialog() {
   const store = useAppStore()
   const titleId = useId()
-  const { project, running, run, phase } = useApp(useShallow((s) => ({ project: s.project!, running: s.running !== null, run: s.treeRun, phase: s.phase })))
+  const { project, panel, running, run, phase } = useApp(useShallow((s) => ({ project: s.project!, panel: s.kicadPanel, running: s.running !== null, run: s.treeRun, phase: s.phase })))
   const [draft, setDraft] = useState<TreeDraft | null>(() => (project.tree ? draftOf(project.tree, project.rails) : null))
   const [found, setFound] = useState<TreeProposal | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -101,7 +101,14 @@ function Dialog() {
       return true
     } catch (e) { setCheck({ error: msg(e), missing: [], idle: [], open: [], fingerprints: {}, changed: [] }); return false }
   }
-  const solve = async () => { if (!dirty || await save()) void store.getState().runTree() }
+  const solve = async () => {
+    if (dirty && !await save()) return
+    if (!panel) { void store.getState().runTree(); return }
+    // beside KiCad the run is on KiCad's board as it is now, and its result is in the small window
+    store.getState().setKicadWhole(true)
+    close()
+    void store.getState().runInKicad()
+  }
   const setUpRails = async () => {
     if (errors.length) { setAsking(true); return } // unfinished entries cannot be saved: ask before they are lost
     if (dirty && touched && !await save()) return
@@ -199,7 +206,7 @@ function Dialog() {
               <button type="button" className="btn" onClick={leave}>{dirty ? 'Cancel' : 'Close'}</button>
               <button type="button" className="btn" disabled={!draft || !dirty || errors.length > 0 || running} onClick={() => void save()}>Save</button>
               <button type="button" className="btn" disabled={!draft || !!blocked || !check || running} onClick={() => void solve()}
-                style={!draft || blocked || !check || running ? undefined : primary}>{dirty ? 'Save and solve' : 'Solve'}</button>
+                style={!draft || blocked || !check || running ? undefined : primary}>{panel ? (dirty ? 'Save and run on this layout' : 'Run on this layout') : dirty ? 'Save and solve' : 'Solve'}</button>
             </>
           )}
         </div>

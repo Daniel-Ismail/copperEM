@@ -1,5 +1,6 @@
-"""Project file (TOML): which board, which rails, which loads and limits. Version 1, or 2 when it has a power tree: an
-engine that does not know the tree must refuse the file, not sign its rails off without it."""
+"""Project file (TOML): which board, which rails, which loads and limits. Version 1, 2 when it has a power tree, 3
+when it has signal integrity settings: an engine that does not know them must refuse the file, not drop them and sign the
+board off without them."""
 
 from __future__ import annotations
 
@@ -13,9 +14,11 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .power.tree import PowerTree
+    from .si.spec import SiSpec
 
 SUPPORTED_VERSION = 1
 TREE_VERSION = 2  # of a file with a [tree] table (emsolver.power)
+SI_VERSION = 3  # of a file with an [si] table (emsolver.si), with or without a [tree]
 PLANE_MODELS = ("2d", "cavity")  # per rail: the 2D plane model (default) or the legacy lumped node + rectangle cavity
 
 
@@ -75,6 +78,7 @@ class Project:
     view3d: dict = field(default_factory=dict)  # the optional [view3d] table; the app owns it
     plane_model_defaulted: list[str] = field(default_factory=list)  # nets of the rails whose file has no plane_model
     tree: PowerTree | None = None  # the power tree, when the project has one
+    si: SiSpec | None = None  # the signal integrity settings, when the project has them
 
 
 def _num(d: dict, key: str, where: str, default=None) -> float:
@@ -112,10 +116,12 @@ def load_project(path: str | Path) -> Project:
     except tomllib.TOMLDecodeError as e:
         raise ProjectError(f"{path.name}: {e}") from e
     version = data.get("version")
-    if isinstance(version, bool) or version not in (SUPPORTED_VERSION, TREE_VERSION):
+    if isinstance(version, bool) or version not in (SUPPORTED_VERSION, TREE_VERSION, SI_VERSION):
         raise ProjectError(f"{path.name}: project file version {version} is not supported "
-                           f"(this engine reads version {SUPPORTED_VERSION} and {TREE_VERSION})")
-    if "tree" in data and version != TREE_VERSION:
+                           f"(this engine reads versions {SUPPORTED_VERSION} to {SI_VERSION})")
+    if "si" in data and version != SI_VERSION:
+        raise ProjectError(f"{path.name}: a project with an [si] table must have version = {SI_VERSION}")
+    if "tree" in data and version < TREE_VERSION:
         raise ProjectError(f"{path.name}: a project with a [tree] table must have version = {TREE_VERSION}")
     if not isinstance(data.get("board"), str):
         raise ProjectError(f"{path.name}: missing 'board' (path to the .kicad_pcb file)")
@@ -131,7 +137,7 @@ def load_project(path: str | Path) -> Project:
     view3d = parse_view3d(data["view3d"]) if "view3d" in data else {}
     defaulted = [spec.net for spec, r in zip(rails, raw_rails) if "plane_model" not in r]
     return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides, view3d, defaulted,
-                   parse_tree(data["tree"]) if "tree" in data else None)
+                   parse_tree(data["tree"]) if "tree" in data else None, parse_si(data["si"]) if "si" in data else None)
 
 
 def parse_tree(d) -> PowerTree:
@@ -140,6 +146,15 @@ def parse_tree(d) -> PowerTree:
     try:
         return tree_from_dict(d)
     except TreeError as e:
+        raise ProjectError(str(e)) from e
+
+
+def parse_si(d) -> SiSpec:
+    from .si.spec import SiError, si_from_dict
+
+    try:
+        return si_from_dict(d)
+    except SiError as e:
         raise ProjectError(str(e)) from e
 
 
@@ -269,8 +284,10 @@ def project_to_dict(p: Project) -> dict:
     """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape (each with its
     plane_model, the default included), overrides."""
     from .power.tree import tree_to_dict
+    from .si.spec import si_to_dict
 
     return {"board": board_ref(p.board_path, p.path.parent), **({"tree": tree_to_dict(p.tree)} if p.tree else {}),
+            **({"si": si_to_dict(p.si)} if p.si else {}),
             "rails": [dict(_rail_to_dict(r), plane_model=r.plane_model) for r in p.rails],
             "overrides": dict(p.overrides), "view3d": dict(p.view3d) if p.view3d else None}
 
@@ -339,15 +356,18 @@ def _toml_table(lines: list[str], d: dict) -> None:
 
 
 def save_project(path: str | Path, board: str, rails: list[dict], overrides: dict[str, str],
-                 view3d: dict | None = None, tree: dict | None = None) -> str:
-    """Write a project file atomically and return its SHA-256: version 1, or 2 with a power tree. Bad rails, [view3d] or
-    [tree] raise ProjectError first."""
+                 view3d: dict | None = None, tree: dict | None = None,
+                 si: dict | None = None) -> str:
+    """Write a project file atomically and return its SHA-256: version 1, 2 with a power tree, 3 with signal integrity
+    settings. Bad rails, [view3d], [tree] or [si] raise ProjectError first."""
     if not isinstance(board, str) or not board:
         raise ProjectError("board: path to the .kicad_pcb file is required")
     specs = [rail_spec_from_dict(r, i) for i, r in enumerate(rails, start=1)]
     v3 = parse_view3d(view3d) if view3d else {}
     power = parse_tree(tree) if tree else None
-    lines = [f"version = {TREE_VERSION if power else SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
+    signals = parse_si(si) if si else None
+    signals = signals if signals and signals != type(signals)() else None  # nothing set: the file stays as without it
+    lines = [f"version = {SI_VERSION if signals else TREE_VERSION if power else SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
     _toml_table(lines, overrides)
     if not all(spec.local_two_pad for spec in specs):  # a project setting: any rail off turns it off
         lines += ["", "[pdn]", "local_two_pad = false"]
@@ -373,6 +393,17 @@ def save_project(path: str | Path, board: str, rails: list[dict], overrides: dic
         for name, tables in (("converters", convs), ("links", links)):
             for t in tables:
                 lines += ["", f"[[tree.{name}]]"]
+                _toml_table(lines, t)
+    if signals:
+        from .si.spec import si_to_dict
+
+        d = si_to_dict(signals)
+        lists = {k: d.pop(k) for k in ("targets", "groups", "accepted")}
+        lines += ["", "[si]"]
+        _toml_table(lines, d)
+        for name, tables in lists.items():
+            for t in tables:
+                lines += ["", f"[[si.{name}]]"]
                 _toml_table(lines, t)
     if v3:
         lines += ["", "[view3d]"]

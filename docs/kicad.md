@@ -46,7 +46,41 @@ KiCad.
    impedance over frequency.
 4. Choose another layer, or **Plane impedance**, in the list under the verdict. The impedance map is at the frequency of the cursor
    on the curve, or at the worst frequency until you move it.
+   **Current limit** shows how close the copper and vias are to the current IPC-2221 allows for a 10 K rise: dark red is at the limit
+   or over it, with a ring. **GND rise** shows the voltage of the ground above the rail's source.
 5. **Clear** removes the map and shows your layers again.
+
+**All rails on one ground.** Rails that share a ground lift each other's ground voltage, and a rail solved alone does not see that: on
+the Kria K26 board one load has 1.1 mV of ground rise with its own rail alone and 1.7 mV with three rails. When the result says that
+more rails return through the same ground, choose **All rails on one ground** in the rail list. **Set up power tree** opens the
+power tree read from your board, in a larger window: enter the efficiencies and resistances the board does not
+hold, check each part and confirm it. **Run on this layout** then solves every rail together, at the worst load combination of each.
+The result lists the rails, the tightest first; click one for its own page and its impedance. The current maps then cover every net of
+the tree, with the whole current of the ground.
+
+**Suggest fixes** (under the findings) works out what to change where a current limit is passed: how many vias to add and where, or how
+far to widen the copper. Each change is made on a copy of the board and solved again, so the new share of the limit and the new
+drop are calculated, not estimated; so is the effect of all of them together. Click one for a close-up of it on the layout, the new vias and copper
+outlined in white.
+CopperEM never changes your copper. New copper keeps 0.2 mm from other nets and 0.5 mm from the board edge and may only push back the
+ground pour, never another supply or a switching node. Your own design rules can be stricter: refill the zones and run DRC after the
+change, then run again. "No room" means that something beside it is in the way.
+
+**Check capacitors** (under the impedance curve) lists the capacitors with the longest loop to the load. The loop is the inductance that
+limits what a capacitor can do at high frequency. It has two parts: the mounting (the tracks and vias from its pads to the planes) and the
+planes between it and the load. More vias, close to the pads and with the supply's next to the ground's, shorten the first; moving the
+capacitor closer shortens the second. CopperEM looks for room for both, solves the impedance again for the most promising ones, and shows
+the highest impedance before and after. Click one for a close-up of the place on the layout. A capacitor near the supply or near another
+part is not moved: it is there for them, and moving a converter's output capacitor can make the converter unstable. On a dense board there
+is often no room, and it says so. It does not know the height or the courtyard of the parts: check that the place is really free, run DRC,
+then run again.
+
+**Before and after**: from the second run on, the result shows what changed since the run before: each load's drop, the places over a
+current limit and the highest impedance. **Compare later runs with this** keeps one run as the reference. When a setting changed too, it
+says so. The runs are kept until you close the window or open another board.
+
+The current limits are warnings, not failures. IPC-2221 is a rule for long tracks: a neck of a few millimetres between wide copper is
+cooled by that copper and runs cooler than the rule says. A long narrow stretch over its limit is the one to widen.
 
 The map is a reference image on **User.Comments** (which must be enabled in Board Setup > Board Editor Layers). KiCad never plots
 reference images, so it cannot get into the Gerbers. The copper layers are hidden while it is shown, because they would change its
@@ -54,6 +88,26 @@ colours. When the board or the rail changes, the result reads **Out of date** an
 modified while a map is on it. Press Clear before you close the window; a map left behind goes the next time you press the button.
 
 **Full window** opens the whole workbench with the same board and results.
+
+## Check a trace on the layout
+
+Open the **Signal** page of the small window and click a trace in KiCad. No setup is needed. CopperEM reads the board as it is now,
+saved or not, and shows:
+
+- **Impedance** of the clicked track, and the range over the whole net. A net whose name has a partner (`_P`/`_N`, `+`/`-`, `DP`/`DM`)
+  is calculated as a differential pair, and the window says so.
+- **Delay** of the clicked track, and from pin to pin when tracks join two parts. For a pair, also the difference between its halves.
+- **Reference plane**: every stretch where the copper the return current runs in is missing. Click one for a close-up, or press **Show
+  the whole trace**: blue where the plane is there, dark red where it is missing. **Clear** removes the drawing and brings the copper
+  layers back. The return current of a fast signal runs straight under the trace. Where the plane is missing it has to go around, which
+  adds inductance, crosstalk and radiation.
+
+Without a target the values are shown and not judged: CopperEM does not guess the impedance you want. Set targets in the full window
+under **Set up signal integrity**, and the Signal page holds the trace against them. A live board is never signed off: save it and run
+the signal integrity check on the file for that.
+
+The first trace on a large board takes about 20 s, most of it to read the board and its copper. The next ones take a few seconds until
+the board changes. Losses, crosstalk, connectors and the shape of bends and vias are not in the calculation.
 
 ## Open in CopperEM
 

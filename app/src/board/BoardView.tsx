@@ -9,6 +9,8 @@ import { layerColor, SILKSCREEN } from '../theme/layers'
 import { fit, screenToWorld, STEP_ZOOM, WHEEL_BASE, worldToScreen, zoomAt, zoomLimits, type Box, type Camera } from './camera'
 import { budgetToT, COLORMAPS, formatTick, scaleValues } from './colormaps'
 import { drawDecor } from './decor'
+import { pickPiece, pieceZ, shownPick, targetsByNet } from '../store/si'
+import { siScene, traceLut } from './siDraw'
 import { hitIndexFor, type Hit } from './hit'
 import { buildLayerMesh, netIdsFor, type LayerMesh } from './mesh'
 import { BoardRenderer, NET_HIDDEN } from './renderer'
@@ -18,6 +20,7 @@ import {
 } from './view'
 import { ContextMenu } from './overlays/ContextMenu'
 import { Legend } from './overlays/Legend'
+import { SiLegend } from './overlays/SiLegend'
 import { Measure } from './overlays/Measure'
 import { Navigator, type NavHeat } from './overlays/Navigator'
 import { RegionBox } from './overlays/RegionBox'
@@ -86,9 +89,11 @@ function devFrameDone() {
 
 export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanvasElement) => BoardRenderer }) {
   const store = useAppStore()
-  const { project, geometry, classes, buses, view, camera, tool, selection, probes, dc } = useApp(useShallow((s) => ({
+  const { project, geometry, classes, buses, view, camera, tool, selection, probes, dc, si, siColour, siPick } = useApp(useShallow((s) => ({
     project: s.project, geometry: s.geometry, classes: s.classes, buses: s.buses, view: s.view, camera: s.camera,
     tool: s.tool, selection: s.selection, probes: s.probes, dc: s.dc,
+    // the Signal integrity tab shows the same board, coloured by its own result
+    si: s.tab === 'si' ? s.siRun : null, siColour: s.siColour, siPick: s.siPick,
   })))
   const board = project?.board
   const layers = board?.layers ?? EMPTY
@@ -114,7 +119,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const loaded = Object.keys(geometry).length > 0
   const index = useMemo(() => (board && loaded ? hitIndexFor(geometry, board.footprints) : null), [geometry, board, loaded])
   const bbox = useMemo(() => boardBox(board, index), [board, index])
-  const legendOn = view.overlay !== 'none'
+  const legendOn = si ? !!si.result : view.overlay !== 'none'
   const area: Area | null = size ? viewArea(size.w, size.h, legendOn) : null
   const fitZoom = bbox && area ? fit(bbox, area.w, area.h).zoom : null
   const limits = bbox && area ? zoomLimits(bbox, area.w, area.h) : NO_LIMITS
@@ -136,7 +141,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const lut = COLORMAPS[view.colormap]
 
   const heat = useMemo((): Heat => {
-    if (view.overlay === 'none') return { kind: 'none' }
+    if (si || view.overlay === 'none') return { kind: 'none' }
     if (!dc.result) return { kind: 'hint', text: 'No DC result · Run to compute one' }
     if (!result) return { kind: 'hint', text: 'Result is from an earlier load of the board · run DC again' }
     const map = mapOf(result, view.activeLayer, view.overlay === 'j')
@@ -151,7 +156,12 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const railPart = result.budget_mode === 'rail+return' ? ' (rail)' : ''
     const contour = ct === null || !map ? null : { values: map, level: budgetMv, t: ct, label: `${formatTick(budgetMv)} mV budget${railPart}` }
     return { kind: 'map', layer: view.activeLayer, grid: result.grid, t: sc.t, ticks: sc.ticks, contour }
-  }, [view.overlay, view.activeLayer, view.scale, view.contour, dc.result, result])
+  }, [view.overlay, view.activeLayer, view.scale, view.contour, dc.result, result, !!si])
+  const siResult = si?.result && si.forGeometry === geometry ? si.result : undefined
+  const siLut = useMemo(() => traceLut(lut), [lut])
+  const siShown = useMemo(() => (siResult ? siScene(siResult, si?.forSpec, siColour, siLut) : null), [siResult, si?.forSpec, siColour, siLut])
+  const siAt = shownPick(siResult, siPick, selection.nets)
+  const siPiece = siAt ? siResult!.nets.find((n) => n.net === siAt.net)?.pieces[siAt.piece] ?? null : null
   const navHeat = useMemo((): NavHeat | null => (heat.kind === 'map' ? { grid: heat.grid, t: heat.t, lut, opacity: HEAT_OPACITY } : null), [heat, lut])
   // The layers whose tracks and pads are drawn above the shown heatmap, front to back (F.Cu first): hits take them
   // first, in draw order (R35); none without a map or with traces over the heatmap off.
@@ -241,6 +251,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       selParts: selection.parts.flatMap((r) => { const f = footprints?.find((x) => x.ref === r); return f ? [fpBox(f)] : [] }),
       priorityRefs: hoverPart ? [...selection.parts, hoverPart.ref] : selection.parts,
       selZones: selection.zones.flatMap((id) => { const r = zoneRings(geometry, id); return r ? [r] : [] }),
+      si: siShown && { scene: siShown, layers, visible: view.visible, active: view.activeLayer, pick: siPiece },
       hoverBox: hoverPart && !selection.parts.includes(hoverPart.ref) ? fpBox(hoverPart) : null,
       hoverRings: tool === 'select' && hover?.hit?.kind === 'zone' && !selection.zones.includes(hover.hit.id) ? zoneRings(geometry, hover.hit.id) : null,
     }
@@ -279,7 +290,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   }, [heat, lut, invalidate])
 
   const hoverKey = hover?.hit ? (hover.hit.kind === 'part' ? `p:${hover.hit.ref}` : hover.hit.kind === 'zone' ? `z:${hover.hit.id}` : '') : ''
-  useEffect(invalidate, [camera, size, view.silk, view.dimUnselected, selection, hoverKey, tool, board, invalidate])
+  useEffect(invalidate, [camera, size, view.silk, view.dimUnselected, selection, hoverKey, tool, board, siShown, siPiece, view.visible, view.activeLayer, invalidate])
 
   // Fit once the board's geometry and the view size are known (the store clears the camera on open). A view that is
   // still exactly the last fit stays fitted when the legend appears or goes, or the view is resized.
@@ -397,7 +408,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       return
     }
     const h = p.hit
-    if (!h) { if (!add) st.clearSelection(); return }
+    if (!h) { if (!add) { st.clearSelection(); st.pickSi(null) } return }
+    if (st.tab === 'si') st.pickSi('net' in h ? h.net : null, { x: p.x, y: p.y, layer: 'layer' in h ? h.layer : p.layer })
     if (h.kind === 'part') st.select('part', h.ref, { add })
     else if (h.kind === 'zone') st.select('zone', h.id, { add })
     else if (h.kind === 'via') {
@@ -595,7 +607,12 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       if (view.traceColour === 'class' && c) colour = CLASS_COLOURS[c]
     }
     const lines: TipLine[] = [[kind, layer, cls].filter(Boolean).join(' · ')]
-    if (result) {
+    if (siResult && h.kind !== 'part') {
+      const at = pickPiece(siResult, h.net, { x, y, layer: 'layer' in h ? h.layer : view.activeLayer })
+      const t = targetsByNet(si?.forSpec).get(h.net)
+      const z = at && h.kind === 'track' ? pieceZ(siResult.nets.find((n) => n.net === at.net)!.pieces[at.piece], t) : null
+      if (z !== null) lines.push({ text: `${z.toFixed(1)} Ω${t ? ` · target ${t.ohm} Ω ±${t.tol_pct} %` : ''}`, tags: isStale(si!) ? ['STALE'] : [] })
+    } else if (result && !si) {
       // the active layer's map under the pointer; over copper of another layer (drawn above the map) it names the layer
       const drop = mapOf(result, view.activeLayer, false), j = mapOf(result, view.activeLayer, true)
       const dv = drop ? sampleGrid(result.grid, drop, x, y) : null
@@ -633,6 +650,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
         <Legend title={view.overlay === 'j' ? '|J| [A/mm]' : 'Drop [mV]'} lut={lut} ticks={heat.ticks}
           caption={view.scale} stale={isStale(dc)} live={isLive(dc)} height={Math.max(130, Math.min(260, size.h - 90))} mark={heat.contour} />
       )}
+      {siShown && size && <SiLegend legend={siShown.legend} lut={siLut} stale={isStale(si!)} live={isLive(si!)} />}
       {heat.kind === 'map' && heatScale > 1 && size && (
         // under the legend (the navigator and zoom control hold the bottom corners)
         <div role="note" aria-label="Heat map resolution" style={{
@@ -642,7 +660,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       )}
       {glError ? <Pill text={`WebGL2 is not available: ${glError}`} />
         : !project ? <Pill text="No board loaded" />
-          : heat.kind === 'hint' && <Pill text={heat.text} />}
+          : si ? !siResult && <Pill text={si.result ? 'The result is from an earlier load of the board · run again' : project.si ? 'No signal integrity result · Run to compute one' : 'Set up the signals to check'} />
+            : heat.kind === 'hint' && <Pill text={heat.text} />}
       {ready && bbox && area && pct > NAV_MIN_REL * 100 && (
         <Navigator box={bbox} outline={board?.outline_mm ?? []} rings={activeRings} colour={layerColor(view.activeLayer)} visible={view.visible[view.activeLayer] !== false}
           heat={navHeat} cam={camera} w={size.w} h={size.h} area={area} onCentre={centreOn} />

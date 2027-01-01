@@ -159,3 +159,22 @@ def test_the_board_text_leaves_out_only_copperem_maps():
     users = image_block(png_rgba(np.random.default_rng(2).integers(0, 255, (60, 60, 4)).astype(np.uint8)))
     assert without_maps(head + users + ours + tail) == head + users + tail
     assert without_maps(head + tail) == head + tail
+
+
+def test_an_outline_is_drawn_around_its_shape_and_checked(k):
+    square = [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]]
+    a = pixels(value_map_png(np.zeros((100, 100)), 1.0, 0.1, outlines=[square])[0])
+    white = (a[..., :3] == 255).all(-1)
+    mid = a.shape[0] * 4 // 10  # 4 mm of 10: the middle of the square
+    assert white[mid].sum() >= 2 and not white[mid, mid]  # its two sides, not its inside
+    assert k.call("link.map.show", **params(outlines_mm=[[[3.0, 4.0], [4.0, 4.0], [4.0, 5.0]]]))["shown"] is True
+    for bad in ([[[0, 0], [1, 1]]], [[0, 0]], "x", [[[0, 0], [1, 1], [float("nan"), 1]]]):
+        with pytest.raises(Exception, match="outlines_mm"):
+            k.call("link.map.show", **params(outlines_mm=bad))
+
+
+def test_a_close_up_is_framed_and_leaves_nothing_selected(k):
+    k.call("link.map.show", **params())
+    assert k.port.zooms == 0
+    k.call("link.map.show", **params(zoom=True))
+    assert k.port.zooms == 1 and k.port.sel == []

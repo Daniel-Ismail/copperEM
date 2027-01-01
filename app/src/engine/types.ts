@@ -219,7 +219,92 @@ export interface DcResultWire {
   load_total_v: Record<string, number> | null
   /** a rail solved in the power tree (`tree.run`): each load's worst load combination on the shared ground */
   tree?: TreeRail | null
+  /** how close each layer of the rail, and of its return, comes to a current limit */
+  current_layers?: { rail: LayerPeak[]; return?: LayerPeak[] }
 }
+
+// ---- signal integrity (docs/rpc.md "Signal integrity") ----
+/** An impedance some nets must have: "single", each net against its planes; "diff", each pair. */
+export interface SiTarget {
+  label: string; kind: 'single' | 'diff'; ohm: number; tol_pct: number; nets?: string[]; pairs?: [string, string][]
+  /** rise time of the signal; without one no short stretch is excused */
+  rise_ps?: number
+  /** the largest delay difference inside each pair; without one it is shown, not checked */
+  skew_ps?: number
+  confirmed?: boolean
+}
+/** Signals whose delays or lengths must agree; a pair counts as one signal. */
+export interface SiGroup {
+  name: string; limit: number; unit: 'ps' | 'mm'; nets?: string[]; pairs?: [string, string][]
+  start?: string; end?: string
+  /** a net every other one is compared with, instead of with each other */
+  reference?: string
+  confirmed?: boolean
+}
+/** A broken reference plane the user accepts, at one place of one net. */
+/** length_mm: of the break when it was accepted; a longer one asks again */
+export interface SiAccepted { net: string; layer: string; x_mm: number; y_mm: number; length_mm: number; reason: string }
+/** The project's `[si]`. */
+export interface SiSpec { targets: SiTarget[]; groups: SiGroup[]; accepted: SiAccepted[]; series?: string[]; etch_um?: number; mask_eps_r?: number }
+export interface SiSuggestion {
+  targets: { label: string; kind: 'single' | 'diff'; ohm: number | null; nets?: string[]; pairs?: [string, string][]; reason: string }[]
+  groups: { name: string; nets: string[]; pairs: [string, string][]; start: string; end: string; reason: string }[]
+  series: { ref: string; value: string; nets: string[]; reason: string }[]
+  pairs: [string, string][]; signals: string[]; references: string[]; netclasses: Record<string, string>
+}
+export type SiStatus = 'pass' | 'warn' | 'fail' | 'held'
+/** One target member or one matching group, judged. `held`: why it cannot be signed off. */
+export interface SiCheck {
+  kind: 'impedance' | 'match'; label: string; nets: string[]; status: SiStatus; passed: boolean | null; held: string[]; warnings: string[]
+  z_min: number | null; z_max: number | null; z_mean: number | null
+  out: { net: string; layer: string; at_mm: [number, number]; length_mm: number; z: number; rho: number }[]
+  rho: number | null; rho_limit: number | null; skew_ps: number | null; skew_passed: boolean | null
+  delay_ps: number | null; length_mm: number | null; spread: number | null; unit: string
+  rows: { nets: string[]; start: string; end: string; delay_ps: number | null; length_mm: number | null; off: number | null }[]
+}
+/** `[x0, y0, x1, y1, width, layer, z, z_diff, delay_ps, section, own, flags]` (mm, ohm); flags: 1 in a pad, 2 coupled, 4 broken plane. */
+export type SiPiece = [number, number, number, number, number, number, number | null, number | null, number, number, number, number]
+export interface SiEnd {
+  start: string; end: string; delay_ps: number; length_mm: number; package_ps: number; vias_mm: number; by_layer_mm: Record<string, number>
+  steps: { kind: string; net: string; layer: string; layer2?: string; ref?: string; length_mm: number; width_mm: number; edge: unknown }[]
+  stubs: { length_mm: number; at_mm: [number, number]; end: string; kind: string }[]
+}
+/** One cut through the board in um; z goes down from the top. */
+export interface SiSection {
+  signals: [number, number, number, number][]; refs: [number, number, number, number][]
+  slabs: [number, number, number][]; coats: [number, number, number, boolean][]
+  z0: number[]; eps_eff: number[]; c_pf_m: number[][]; l_nh_m: number[][]; delta: number; converged: boolean
+}
+export interface SiResult {
+  signed: boolean; checks: SiCheck[]; findings: Finding[]; layers: string[]
+  nets: { net: string; signal: string[]; pieces: SiPiece[] }[]; fields: string[]
+  paths: { nets: string[]; ends: SiEnd[]; unreached: { pin: string; why: string }[]; breaks: { net: string; layer: string; at_mm: [number, number]; length_mm: number }[] }[]
+  sections: SiSection[]
+  /** what KiCad's tuning profiles take, per layer */
+  layer_delay_ps_mm: Record<string, number>
+  references: string[]
+  accepted: { net: string; layer: string; at_mm: [number, number]; length_mm: number; reason: string }[]
+  unused_accepted: { net: string; layer: string; x_mm: number; y_mm: number }[]
+  warnings: Warning[]
+}
+/** `si.trace_result`: the signal of one net as clicked in KiCad. Without a target of the project (`by` not 'target') nothing is judged. */
+export interface TraceResult {
+  net: string; nets: string[]; kind: 'single' | 'diff'; by: 'target' | 'name' | ''
+  target: { label: string; ohm: number; tol_pct: number; confirmed: boolean; status: SiStatus; inside: boolean | null } | null
+  z_min: number | null; z_max: number | null; z_mean: number | null
+  /** the clicked track or arc itself; null for a via or a whole net */
+  here: { layer: string; width_mm: number; length_mm: number; z_min: number | null; z_max: number | null; delay_ps: number; broken_mm: number } | null
+  layers: { layer: string; length_mm: number; z_min: number | null; z_max: number | null; planes: string[] }[]
+  /** from the start pad to the farthest one */
+  path: { from: string; to: string; delay_ps: number; length_mm: number } | null
+  skew_ps: number | null; skew_limit_ps: number | null
+  breaks: { net: string; layer: string; at_mm: [number, number]; length_mm: number; accepted: string | null }[]
+  held: string[]; findings: Finding[]
+  /** `[x0, y0, x1, y1, width, layer, broken]` in mm; layer: an index into `board_layers` */
+  drawing: [number, number, number, number, number, number, number][]
+  board_layers: string[]
+}
+export interface SiProgress { job_id: string; step: 'copper' | 'cuts' | 'fields' | 'spread'; done: number; total: number }
 
 // ---- the power tree (docs/rpc.md "Power tree") ----
 export type ConverterKind = 'ldo' | 'buck' | 'boost' | 'buck-boost'
@@ -305,10 +390,51 @@ export interface TreeResult {
   links: { ref: string; to_net: string; i: number; drop_v: number }[]
   rails: Record<string, TreeRail>
   warnings: Warning[]
+  /** the current limits exceeded on the tree's nets that are no rail of the project; a rail's own and the ground's are in its result */
+  findings?: Finding[]
+  /** the highest share of a current limit on each layer, every net of the tree and the ground */
+  layers?: LayerPeak[]
   /** a `dc.result` job for each rail solved */
   dc_job_ids: Record<string, string>
 }
+/** The highest share of a current limit on a layer, copper or via: 1 is the limit. */
+export interface LayerPeak { layer: string; max_share: number }
+/** `dc.layer_map`: `values` is base64 float32 (ny, nx), the share of the current limit or volts of ground rise, NaN without copper. */
+export interface LayerMapWire extends GridInfo { kind: 'current' | 'rise'; layer: string; values: string; max: number }
 export interface TreeProgress { job_id: string; step: number; steps: number; text: string }
+
+/** One change `fix.result` suggests; `share_after` and `drop_after_v` are null when there is no room for it (`fits` false). */
+export interface FixWire {
+  id: string; kind: 'vias' | 'copper'; text: string; net: string; layers: string[]; at_mm: [number, number]
+  fits: boolean; partial: boolean; share_before: number; share_after: number | null
+  load: string; drop_before_v: number; drop_after_v: number | null; takes_from: string[]
+  vias: { at_mm: [number, number]; diameter_mm: number; drill_mm: number }[]
+  copper: { layer: string; ring_mm: [number, number][] }[]; items: string[]
+}
+export interface FixResult {
+  fixes: FixWire[]; left_out: number
+  together: { over_before: number; over_after: number; loads: { net: string; ref: string; before_v: number; after_v: number; budget_v: number | null }[] } | null
+}
+
+/** One capacitor's loop to the load at 1 MHz (`cap.result`): its mounting (pads to planes) and the planes. `loop_h` null: no copper joins it to the load. */
+export interface CapLoop {
+  ref: string; dist_mm: number; loop_h: number | null; mount_h: number | null; planes_h: number | null
+  dominant: 'escape length' | 'via count' | 'depth' | null; error: string | null
+  /** why nothing is suggested for it; null: something is */
+  why_not: 'stays' | 'no room' | 'no gain' | 'not solved' | null
+}
+/** A capacitor moved closer or given more vias, with the highest impedance at the load up to the top frequency, solved. */
+export interface CapFix {
+  id: string; kind: 'mount' | 'move'; ref: string; text: string; layers: string[]; at_mm: [number, number]
+  dist_mm: [number, number]; mount_h: [number | null, number]; before_ohm: number; after_ohm: number
+  others: { ref: string; before_ohm: number; after_ohm: number }[]
+  vias: { net: string; at_mm: [number, number]; diameter_mm: number; drill_mm: number }[]
+  copper: { layer: string; ring_mm: [number, number][] }[]
+}
+export interface CapResult {
+  load: string; worst_ohm: number; target_ohm: number; caps: CapLoop[]; fixes: CapFix[]
+  together: { before_ohm: number; after_ohm: number } | null
+}
 
 /** `dc.gnd_combined`: the GND returns of several DC jobs added together, for information only. */
 export interface GndCombinedWire {
@@ -708,6 +834,8 @@ export interface ProjectInfo {
   plane_model_defaulted?: string[]
   /** the project's `[tree]`, absent without one */
   tree?: PowerTree
+  /** the project's `[si]`, absent without one */
+  si?: SiSpec
 }
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
@@ -718,7 +846,7 @@ export interface Methods {
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
-    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; tree?: PowerTree; /** fail when the file exists */ create?: boolean }
+    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; tree?: PowerTree; si?: SiSpec; /** fail when the file exists */ create?: boolean }
     result: { path: string; sha256: string }
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }
@@ -743,10 +871,32 @@ export interface Methods {
     result: { job_id: string }
   }
   'tree.result': { params: { job_id: string }; result: TreeResult }
+  'si.suggest': {
+    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    result: SiSuggestion
+  }
+  'si.run': {
+    params: { board_id: string; si: SiSpec; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    result: { job_id: string }
+  }
+  'si.cancel': { params: { job_id: string }; result: { cancelled: boolean } }
+  'si.result': { params: { job_id: string }; result: SiResult }
+  'si.trace': {
+    params: { board_id: string; net: string; item?: string; si?: SiSpec; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    result: { job_id: string }
+  }
+  'si.trace_result': { params: { job_id: string }; result: TraceResult }
+  'si.report': { params: { job_id: string; path: string; project_name?: string; data?: boolean }; result: { path: string; verdict: Verdict; data: string | null } }
   'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */
   'dc.run': { params: { board_id: string; rail: Rail; transient?: boolean }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
+  /** one layer of a DC job, or of a tree run (every net and the ground), as one map */
+  'fix.start': { params: { job_id: string }; result: { job_id: string } }
+  'fix.result': { params: { job_id: string }; result: FixResult }
+  'cap.start': { params: { job_id: string }; result: { job_id: string } }
+  'cap.result': { params: { job_id: string }; result: CapResult }
+  'dc.layer_map': { params: { job_id: string; layer: string; kind?: 'current' | 'rise'; of?: 'rail' | 'return' }; result: LayerMapWire }
   'dc.gnd_combined': { params: { board_id: string; job_ids: string[] }; result: GndCombinedWire }
   'view3d.scene': {
     params: { board_id: string; rail: Rail; region_mm?: [number, number, number, number]; dc_job_id?: string }
