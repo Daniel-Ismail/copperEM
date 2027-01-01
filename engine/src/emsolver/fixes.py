@@ -91,6 +91,10 @@ class _Shapes:
             add(g, (t.layer,), t.net)
         for a in board.arcs:
             add(LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2), (a.layer,), a.net)
+        for z in board.zones:  # teardrops give way to nothing: they are the ends of tracks, no pour
+            for k in z.teardrops:
+                if len(z.filled[k]) > 2:
+                    add(Polygon(z.filled[k]).buffer(0), (z.layer,), z.net)
         self.first_hole = len(geoms)
         for p in board.pads:
             add(pad_polygon(p), order if p.drill else p.layers, p.net, p.ref)
@@ -100,7 +104,7 @@ class _Shapes:
             add(Point(v.center).buffer(v.diameter / 2), order[i:j + 1], v.net)
         self.first_pour = len(geoms)
         for z in board.zones:
-            for ring in z.filled:
+            for ring in z.pours:
                 if len(ring) > 2 and z.net not in yields:
                     add(Polygon(ring).buffer(0), (z.layer,), z.net)
         self.geoms = np.array(geoms, dtype=object)
@@ -306,7 +310,7 @@ class _Work:
     def _pours(self, f: Fix) -> tuple[str, ...]:
         """The nets whose zone fill the new copper takes room from."""
         return tuple(sorted({z.net for z in self.board.zones if z.net != f.net and z.layer in f.copper
-                             and any(len(r) > 2 and Polygon(r).buffer(0).intersects(f.copper[z.layer]) for r in z.filled)}))
+                             and any(len(r) > 2 and Polygon(r).buffer(0).intersects(f.copper[z.layer]) for r in z.pours)}))
 
     def judge(self, f: Fix, board: Board, sol: DcSolution) -> None:
         """The place's highest share of its limit, and the drop at the same load, after the change."""

@@ -78,6 +78,18 @@ def test_a_new_via_keeps_clear_of_other_nets_and_passes_through_their_pours():
         assert Point(v.center).distance(track) >= v.diameter / 2 + CLEARANCE - 1e-6
 
 
+@pytest.mark.parametrize("net", ["SIG", "GND"])
+def test_a_new_via_keeps_clear_of_a_teardrop(net):
+    """A teardrop is the end of a trace: no refill cuts it back around a new via, so the two would be shorted."""
+    free = suggest(one_via(), [solve(one_via(), 4.0)], "GND")[0][0].vias[0].center
+    x, y = (c / MM for c in free)
+    tear = Zone(net, "B.Cu", [rect(x - 0.2, y - 0.2, x + 0.2, y + 0.2)], teardrops=frozenset({0}))
+    b = one_via(extra_zones=[tear])
+    f = suggest(b, [solve(b, 4.0)], "GND")[0][0]
+    assert f.vias
+    assert all(Point(v.center).distance(Polygon(tear.filled[0])) >= v.diameter / 2 + CLEARANCE - 1e-6 for v in f.vias)
+
+
 def test_a_via_with_no_copper_beside_it_gets_a_strip_of_it():
     # on the front only a 0.6 mm track reaches the via
     b = board_with(pads=[pad("J1", 0.5, 0, "F.Cu", 0.6), pad("U1", 19.5, 0, "B.Cu", 9)], vias=[via(10, 0)],

@@ -1,5 +1,7 @@
 """Cross-sections cut out of small boards whose copper is known."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from cases import board_with, two_layer_stackup
@@ -30,6 +32,12 @@ def test_ground_names():
 def test_reference_nets_are_ground_supplies_and_planes_but_not_a_switch_node():
     b = board([], [track(0, 0, 20, 0)], zones=[*planes(("In1.Cu",)), zone("+3V3", "In2.Cu", FULL), zone("SW1", "B.Cu", FULL)])
     assert set(reference_nets(b, {"SW1": "switching"})) == {"GND", "+3V3"}
+
+
+def test_a_supply_trace_with_teardrops_is_no_reference_plane():
+    b = board([], [track(0, 0, 20, 0), track(0, 2, 20, 2, net="+3V3")],
+              zones=[*planes(("In1.Cu",)), replace(zone("+3V3", "F.Cu", FULL), teardrops=frozenset({0}))])
+    assert set(reference_nets(b)) == {"GND"}
 
 
 def test_a_solid_plane_ends_the_section():
