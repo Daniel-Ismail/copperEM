@@ -139,7 +139,8 @@ test('clicking the finding zooms to U1', async ({ page }) => {
   const [x0, y0, x1, y1] = r.bbox
   expect(r.cam.cx).toBeGreaterThan(x0 - 3); expect(r.cam.cx).toBeLessThan(x1 + 3)
   expect(r.cam.cy).toBeGreaterThan(y0 - 3); expect(r.cam.cy).toBeLessThan(y1 + 3)
-  expect(Math.hypot(r.cam.cx - r.at[0], r.cam.cy - r.at[1])).toBeLessThan(0.5)
+  // (the view area's middle is 17 px right of and 9 px below the canvas's, for the rulers)
+  expect(Math.hypot(r.cam.cx - r.at[0], r.cam.cy - r.at[1]) * r.cam.zoom).toBeLessThan(20)
 })
 
 test('wheel zoom keeps the point under the cursor', async ({ page }) => {

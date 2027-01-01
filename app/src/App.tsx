@@ -15,6 +15,8 @@ import { AboutDialog } from './shell/AboutDialog'
 import { UnsavedDialog } from './shell/UnsavedDialog'
 import { PowerTreeDialog } from './panels/PowerTreeDialog'
 import { RailSetupDialog } from './panels/RailSetupDialog'
+import { SiPanel } from './panels/SiPanel'
+import { SiSetupDialog } from './panels/SiSetupDialog'
 import { NoticeDialog } from './shell/NoticeDialog'
 import { KicadPanel } from './shell/KicadPanel'
 import { KicadPluginDialog } from './shell/KicadPluginDialog'
@@ -103,42 +105,44 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   useEffect(() => { store.getState().setCloseGuard(cmds.confirmClose); return () => store.getState().setCloseGuard(null) }, [store, cmds])
   // KiCad's "Open in CopperEM" button: the platform attaches its listener first, then takes a hand-off that came earlier.
   useEffect(() => platform.kicad?.onHandoff((socket) => { store.getState().setKicadPanel(true); void store.getState().handoff(socket) }), [store, platform])
-  const { panel, setup } = useApp(useShallow((s) => ({ panel: s.kicadPanel, setup: s.railSetupOpen })))
+  const { panel, setup, tree } = useApp(useShallow((s) => ({ panel: s.kicadPanel, setup: s.railSetupOpen, tree: s.treeOpen })))
   const sized = useRef(false) // the window opens as the workbench: nothing to size until the small window was asked for
   useEffect(() => {
     if (!panel && !sized.current) return
     sized.current = true
-    platform.windowMode?.(panel ? (setup ? 'setup' : 'panel') : 'full').catch((e: unknown) => store.getState().logLine('warn', `window size not set: ${String(e)}`))
-  }, [store, platform, panel, setup])
-  const { railNet, board, project, hasPdn, linkState, crossProbe } = useApp(useShallow((s) => ({
+    platform.windowMode?.(panel ? (tree ? 'tree' : setup ? 'setup' : 'panel') : 'full').catch((e: unknown) => store.getState().logLine('warn', `window size not set: ${String(e)}`))
+  }, [store, platform, panel, setup, tree])
+  const { railNet, board, project, hasPdn, hasBoard, linkState, crossProbe } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
     board: s.project ? `${liveCaption(s.project)} · ${s.project.board.layers.length} layers` : 'No board loaded',
     project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
     hasPdn: s.pdn.result !== undefined,
+    hasBoard: !!s.project?.board.board_id,
     linkState: s.link.state,
     crossProbe: s.crossProbe,
   })))
-  if (panel) return <><KicadPanel onRestart={cmds.restart} /><NoticeDialog /><RailSetupDialog /></>
+  if (panel) return <><KicadPanel onRestart={cmds.restart} /><NoticeDialog /><RailSetupDialog /><PowerTreeDialog /></>
   return (
     <>
       <Shell layout={m.layout} onLayout={(l) => store.getState().setLayout(l)}
         menu={<MenuBar menus={menus} caption={board} onOpen={(l) => { if (l === 'Tools') void store.getState().refreshPlugin() }} />}
         toolbar={(
           <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
-            onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
-            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project}
+            onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => (m.tab === 'si' ? cmds.exportSi() : cmds.exportReport('html'))} onRun={m.tab === 'si' ? cmds.runSi : cmds.runAll} runs={m.tab === 'si' ? 'si' : 'power'}
+            running={m.running} canRun={m.tab === 'si' ? m.hasSi : m.canRun} hasBoard={m.hasProject} caption={project}
             solveLive={linkState === 'off' ? undefined : { disabled: m.running || m.refilling || !(linkState === 'linked' || linkState === 'other-board'), onClick: cmds.solveLive }}
             crossProbe={linkState === 'linked' || linkState === 'other-board' ? { on: crossProbe, onChange: (on) => store.getState().setCrossProbe(on) } : undefined} />
         )}
         left={<LeftPanel />}
-        right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : m.tab === 'view3d' ? <View3dSide /> : <RightPanel />}
+        rightWidth={setup && hasBoard ? 'clamp(440px, 34vw, 560px)' : undefined}
+        right={setup && hasBoard ? <RailSetupDialog docked /> : m.tab === 'pdn' && hasPdn ? <PdnSide /> : m.tab === 'view3d' ? <View3dSide /> : m.tab === 'si' ? <SiPanel /> : <RightPanel />}
         tabs={<Tabs active={m.tab} onChange={cmds.tab} railNet={railNet} />}
         center={<Centre tab={m.tab} />}
         dock={<Dock />}
         status={<StatusBar onRestart={cmds.restart} />} />
       <NoticeDialog />
-      <RailSetupDialog />
       <PowerTreeDialog />
+      <SiSetupDialog />
       {pluginDialog && platform.kicad && <KicadPluginDialog kicad={platform.kicad} onClose={() => setPluginDialog(false)} onChanged={() => { void store.getState().refreshPlugin() }} />}
       {about && <AboutDialog onClose={() => setAbout(false)} loadNotices={platform.thirdPartyNotices} />}
     </>
@@ -150,7 +154,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
  * meshes and camera survive a tab switch; the other views mount when shown.
  */
 function Centre({ tab }: { tab: Tab }) {
-  const board = tab === 'board'
+  const board = tab === 'board' || tab === 'si' // the Signal integrity tab is the same board, coloured by its own result
   return (
     <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
       <StaleBanner />

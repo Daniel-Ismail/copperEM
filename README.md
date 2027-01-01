@@ -217,6 +217,48 @@ exactly as without the correction, a two-pad part in the relief form keeps its f
 multi-pin correction is not touched. Neither gate has passed (see "The local field solve" under Validation), so today
 no port is corrected with the setting on or off, and every reading is the same as without the correction.
 
+## Signal integrity
+
+In the app: the *Signal integrity* tab, then *Set up…*. CopperEM suggests the pairs, buses and series parts from the names on
+the board and from KiCad's net classes; you enter impedance, tolerance and matching limit, and confirm each row. In a project
+file it is the `[si]` table, which makes the file `version = 3` (an older CopperEM refuses it instead of dropping the settings):
+
+```toml
+version = 3
+board = "demo.kicad_pcb"
+
+[[si.targets]]
+label = "USB"
+kind = "diff"             # or "single", with nets = [...]
+ohm = 90.0
+tol_pct = 10.0
+rise_ps = 500.0           # optional: short stretches pass when their reflections stay within what the tolerance allows
+skew_ps = 10.0            # optional: the largest delay difference inside a pair
+confirmed = true
+pairs = [["USB_D_P", "USB_D_N"]]
+
+[[si.groups]]
+name = "Byte lane 0"
+limit = 10.0
+unit = "ps"               # or "mm"
+start = "U1"
+end = "U4"
+reference = "DQS0"        # optional: compare with this net, not with each other
+confirmed = true
+nets = ["DQ0", "DQ1", "DQS0"]
+```
+
+Under `[si]`: `series` (parts a signal passes through), `etch_um` (how much narrower the top of a trace is than its foot),
+`mask_eps_r` (else the board file's value, else 3.3, KiCad's default) and `accepted` (broken planes you accept, each with its
+place, length and reason: one that grows asks again). `emsolver run` writes `report-signals.html` and `signals.json` ([format](docs/signals-json.md)).
+
+**Limits.** The method is checked against exact cases and a 3D field solver, not yet against a measured board. It is lossless and
+leaves out the field inside the copper, so the real impedance is higher at low frequency: about 1 % at 1 GHz and 3 % at 100 MHz.
+A via counts with its length, not with its own impedance; bends, connectors and crosstalk are not calculated, and neighbours
+that run close are only named. A signal between a trace and its plane, or a pair with one half over the other, keeps the check
+NOT SIGNED OFF. The board house's own spread is a warning, not part of the verdict. A large board takes minutes:
+254 nets of the Kria K26 devboard take about 5 minutes on 4 cores. A changed limit alone is judged at once.
+
 ## What the engine does (M1)
 
 | Part | Model |
@@ -227,6 +269,7 @@ no port is corrected with the setting on or off, and every reading is the same a
 | PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. 80 points per decade, plus points around every peak of \|Z\| and of the envelope until the step there is 0.01 % in frequency, so high-Q anti-resonances are not missed. |
 | GND return | Every DC job also solves the rail's return net (`ref_net`, default GND) with the same mesh and convergence rule; the rail's budget can include the GND rise of its own return (per-rail switch `gnd_in_budget`). A source without a pad on that net (a buck's inductor, a 0R link) takes a separate return source, `return_source = { ref = "U1" }`: the regulator that makes the supply, suggested from the board. A return that cannot be solved is named, and with the switch on the rail is NOT SIGNED OFF. |
 | Power tree | Optional: every converter (LDO, buck, boost, buck-boost) and series part between one supply and the loads, solved together on one shared ground. A converter's input current follows from its output power, input voltage and efficiency range; the difference returns through its ground pads, so rails that share copper raise each other's ground as on the real board. Each load is checked at its own worst combination of all load currents. Read from the board, then checked and confirmed by you; efficiencies and resistances are never guessed. Series parts need a resistance, 0 Ω parts included. A part of the ground without a current, or a part not confirmed, keeps the rails NOT SIGNED OFF. |
+| Signal integrity | Optional: the impedance along every trace or differential pair you give a target, its delay from pin to pin, and how well the signals of a group match. The copper of the board is cut across each trace; a 2D field solution of each cut gives capacitance and inductance per metre, with the real copper thickness, solder mask, coplanar pours, the partner of a pair and missing planes. Delay counts tracks, arcs, vias, series parts and the package delays KiCad has. Targets, tolerances and matching limits are never guessed. A broken reference plane, an unconfirmed entry or an assumed stackup keeps a check NOT SIGNED OFF. See [Signal integrity](#signal-integrity). |
 | Decap mounting L | Per part: pads, escapes and vias to the plane pair, closed-form loop inductance (search stops at 10 mm: "not locally connected", flat default with a warning). Used in PDN as body ESL + mounting L with per-rail switch `computed_mount_l`; confirmed only while the mounting-L validation cases pass (within 20 % of the reference). |
 | Focused 3D scene | One rail and its return in a board region as exploded copper sheets, via barrels and decap loops, coloured by a kept DC job (`view3d.scene`, capped at 25 MB, J grids at most 512 × 512 per layer). |
 | Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, decap and VRM models with their sources, unconfirmed inputs, warnings with severity (`info`, `caution`, `unvalidated`), validation status. Identical inputs give byte-identical manifests. |
@@ -246,6 +289,9 @@ Every case compares the engine with an answer that does not come from the engine
 | Decap series resonance | \|Z(f₀)\| = ESR | exact |
 | Anti-resonance peak (Q ≈ 50, between grid points) | parallel tank, closed form | within 0.01 % in f and \|Z\| |
 | Plane capacitance, first cavity mode | ε₀εᵣA/d, c/(2a√εᵣ) | 1 %, 2 % |
+
+| Trace and pair impedance (striplines, square coax) | exact conformal mapping | within 0.1 % |
+| Thick trace and pair under solder mask | openEMS (3D FDTD) | 0.4 % and 1.0 % in impedance, 0.1 % in velocity |
 
 ### The local field solve: built, not applied
 

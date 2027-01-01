@@ -218,3 +218,14 @@ test('an edit on another rail of the tree greys the currents of the 3D view', as
   store.getState().updateRail(1, { sinks: [{ ref: 'U4', current_a: 0.7 }] })
   expect(store.getState().view3d.stale).toBe(true)
 })
+
+test('beside KiCad, Solve closes the window and runs KiCad’s board as it is now', async () => {
+  await open(FULL)
+  let ran = 0
+  act(() => { store.setState({ kicadPanel: true, treeOpen: true, runInKicad: async () => { ran++ } }) })
+  await waitFor(() => expect(button('Run on this layout').disabled).toBe(false))
+  fireEvent.click(button('Run on this layout'))
+  await waitFor(() => expect(ran).toBe(1))
+  expect([store.getState().treeOpen, store.getState().kicadWhole]).toEqual([false, true])
+  expect(client.count('tree.run')).toBe(0)
+})

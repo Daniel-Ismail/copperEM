@@ -9,6 +9,7 @@ from .dc import Rail, Terminal, run_dc
 from .dc.return_net import check_return_source
 from .dc.run import DcResult, check_rail
 from .model import Board
+from .notes import UNVALIDATED, Note
 from .pdn import Decap, Vrm, detect_decaps, run_pdn
 from .pdn.decap_detect import decaps_with_mounting, override_confirmed
 from .pdn.fullwave.compare import FwResult
@@ -24,6 +25,12 @@ _MODEL_FIELDS = ("c", "esr", "esl", "derate")
 def rail_of(spec: RailSpec) -> Rail:
     return Rail(spec.net, Terminal(spec.source_ref, voltage=spec.voltage),
                 [Terminal(ref, current=cur) for ref, cur in spec.sinks], spec.temp_c)
+
+
+def assumed_note(spec: RailSpec) -> list[Note]:
+    """The note that holds a result solved with load currents the user has not confirmed; [] without one."""
+    refs = [ref for ref, a in spec.sinks if ref in spec.assumed and a > 0]
+    return [Note(f"load currents of {spec.net} not confirmed: {', '.join(refs)}", UNVALIDATED, spec.net)] if refs else []
 
 
 def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[Decap]:
@@ -84,6 +91,13 @@ def run_pdn_rail(board: Board, spec: RailSpec, progress: Callable[[dict], None] 
     legacy lumped model (pdn.run.run_pdn), each with the rail's decap and VRM models (pdn_models). progress: the plane
     model's phase reports. fullwave: the rail's full-wave check (compare.FwResult, run_pdn_plane's: compared and, a
     current full check, signing off with the 2D model); the legacy model has none (it is never given one)."""
+    r = _run_pdn_rail(board, spec, progress, fullwave)
+    half = 0.5 * sum(c for _, c in spec.sinks)
+    follows = not spec.load_step_a or abs(spec.load_step_a - half) <= 1e-9 * half  # a step the user gave rests on no load
+    return replace(r, warnings=[*r.warnings, *assumed_note(spec)]) if follows and spec.assumed else r
+
+
+def _run_pdn_rail(board: Board, spec: RailSpec, progress, fullwave) -> PdnResult:
     decaps, vrm, mounts, mount_warnings = pdn_models(board, spec)
     load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
     if spec.plane_model == "cavity":
@@ -95,14 +109,15 @@ def run_pdn_rail(board: Board, spec: RailSpec, progress: Callable[[dict], None] 
 
 
 def run_power_tree(board: Board, tree, rails: list[RailSpec], overrides: dict | None = None,
-                   netclasses: dict | None = None, progress: Callable[[dict], None] | None = None):
+                   netclasses: dict | None = None, progress: Callable[[dict], None] | None = None,
+                   jumpers: dict[str, str] | None = None):
     """The project's power tree solved with what detection still finds missing counted against it: (TreeResult, {net: the
     rail as the tree solved it}) (power.solve.run_tree, power.findings.tree_spec)."""
     from .power.detect import open_parts
     from .power.findings import tree_spec
     from .power.solve import run_tree
 
-    left = [x.label for x in open_parts(board, tree, rails, overrides, netclasses)]
+    left = [x.label for x in open_parts(board, tree, rails, overrides, netclasses, jumpers)]
     res = run_tree(board, tree, rails, progress, left)
     return res, {r.net: tree_spec(r, res) for r in rails if r.net in res.rails}
 
@@ -110,4 +125,5 @@ def run_power_tree(board: Board, tree, rails: list[RailSpec], overrides: dict | 
 def run_rail(board: Board, spec: RailSpec) -> tuple[DcResult, PdnResult]:
     check_spec(board, spec)  # fail before the DC solve, not after it
     dc = run_dc(board, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)
+    dc = replace(dc, warnings=[*dc.warnings, *assumed_note(spec)])
     return dc, run_pdn_rail(board, spec)

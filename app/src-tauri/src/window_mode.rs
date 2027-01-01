@@ -7,6 +7,7 @@ fn shape(mode: &str) -> Option<((f64, f64, f64, f64), bool)> {
     match mode {
         "panel" => Some(((420.0, 720.0, 380.0, 480.0), true)),
         "setup" => Some(((960.0, 720.0, 760.0, 480.0), true)),
+        "tree" => Some(((1300.0, 780.0, 1000.0, 480.0), true)),
         "full" => Some(((1600.0, 960.0, 1280.0, 720.0), false)),
         _ => None,
     }
@@ -32,7 +33,7 @@ mod tests {
 
     #[test]
     fn every_mode_is_at_least_its_least_size_and_only_the_workbench_goes_behind() {
-        for mode in ["panel", "setup", "full"] {
+        for mode in ["panel", "setup", "tree", "full"] {
             let ((w, h, min_w, min_h), on_top) = shape(mode).unwrap();
             assert!(w >= min_w && h >= min_h, "{mode}");
             assert_eq!(on_top, mode != "full");

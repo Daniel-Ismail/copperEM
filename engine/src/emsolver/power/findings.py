@@ -6,7 +6,8 @@ from dataclasses import replace
 
 from ..dc.return_net import ReturnResult
 from ..dc.run import CU_THICKNESS_TOL, DcResult
-from ..findings import MM, Finding, _finish, _hotspot, _make, _nearby_vias, _pt, _via_current, _zone_fill_findings, eng
+from ..findings import MM, Finding, _copper_current, _finish, _hotspot, _make, _nearby_vias, _pt, _via_current, \
+    _zone_fill_findings, eng
 from ..model import Board
 from ..project import RailSpec
 from .solve import LoadOutcome, RailOutcome, TreeResult
@@ -88,8 +89,9 @@ def tree_findings(board: Board, spec: RailSpec, dc: DcResult, ret: ReturnResult)
                 f"{eng(t.budget_v, 'V')}: the sense point is behind it, or the ground at {ref} falls below {t.reference}'s.",
                 f"Take the converter's feedback nearer to {ref}, or shorten the copper between {ref} and the sense point.",
                 eng(x.above_v, "V"), eng(t.budget_v, "V"), at_mm=at, parts=(ref,), **place))
-    items += _via_current(board, s.vias)
-    items += _via_current(board, ret.dc.solution.vias, " (shared ground)")
+    g = ret.dc.solution
+    items += _via_current(board, s.vias) + _copper_current(board, s, spec.net)
+    items += _via_current(board, g.vias, " (shared ground)") + _copper_current(board, g, spec.ref_net, " (shared ground)")
     items += _zone_fill_findings(board, spec)
     return _finish(items)
 

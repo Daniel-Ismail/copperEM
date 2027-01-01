@@ -2,7 +2,7 @@
 import type { BoardInfo, ClassifiedNet, Footprint, LayerGeometry } from '../engine/types'
 import type { Selection } from '../store/store'
 import { CLASS_COLOURS } from '../theme/classes'
-import { fit, type Box, type Camera } from './camera'
+import { fit, worldToScreen, type Box, type Camera } from './camera'
 import type { HitIndex } from './hit'
 import { NET_DIM, NET_HIDDEN, NET_HIGHLIGHT, NET_NORMAL } from './renderer'
 
@@ -11,6 +11,9 @@ export const RULER_T = 18
 export const RULER_L = 34
 /** Width the legend takes from the right edge (mockup `legW`), so a fit keeps the board clear of it. */
 export const LEGEND_W = 92
+/** The navigator's width (px) and the board margin in it (mm). */
+export const NAV_W = 156
+export const NAV_MARGIN_MM = 2
 
 export type Area = { x: number; y: number; w: number; h: number }
 
@@ -31,6 +34,28 @@ export function fitInArea(b: Box, w: number, h: number, a: Area, lim?: { min: nu
     cx: (b.x0 + b.x1) / 2 - (a.x + a.w / 2 - w / 2) / zoom,
     cy: (b.y0 + b.y1) / 2 - (a.y + a.h / 2 - h / 2) / zoom,
   }
+}
+
+/** The navigator's height (px) for a board. */
+export const navHeight = (b: Box): number =>
+  Math.round(Math.min(110, Math.max(30, (NAV_W * (b.y1 - b.y0 + 2 * NAV_MARGIN_MM)) / (b.x1 - b.x0 + 2 * NAV_MARGIN_MM))))
+
+/** Space the navigator takes in the bottom left corner of the view area (CSS px), its gap to the edges included. */
+export const navSpace = (board: Box): { w: number; h: number } => ({ w: NAV_W + 20, h: navHeight(board) + 20 })
+
+/**
+ * `fitInArea`, moved clear of the navigator (`nav`, its space) when it would cover one of `keep`: the box then fits the
+ * part of the area above it or right of it, whichever shows it larger.
+ */
+export function fitClear(b: Box, keep: Box[], w: number, h: number, a: Area, lim: { min: number; max: number }, nav: { w: number; h: number }): Camera {
+  const cam = fitInArea(b, w, h, a, lim)
+  const covered = keep.some((k) => {
+    const [x0] = worldToScreen(cam, w, h, k.x0, k.y0), [, y1] = worldToScreen(cam, w, h, k.x1, k.y1)
+    return x0 < a.x + nav.w && y1 > a.y + a.h - nav.h
+  })
+  if (!covered || a.w <= 2 * nav.w || a.h <= 2 * nav.h) return cam
+  const above = fitInArea(b, w, h, { ...a, h: a.h - nav.h }, lim), right = fitInArea(b, w, h, { ...a, x: a.x + nav.w, w: a.w - nav.w }, lim)
+  return above.zoom >= right.zoom ? above : right
 }
 
 export function fitInView(b: Box, w: number, h: number, legend: boolean): Camera {

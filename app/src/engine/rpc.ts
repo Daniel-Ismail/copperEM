@@ -1,4 +1,4 @@
-import type { DcProgress, FullwaveProgress, LogLine, Methods, PdnProgress, Rail, TreeProgress } from './types'
+import type { DcProgress, FullwaveProgress, LogLine, Methods, PdnProgress, Rail, SiProgress, TreeProgress } from './types'
 import type { Box } from '../board/camera'
 import { decodeGndCombined, decodeScene, type GndCombined, type Scene3D } from './decode'
 import { ClosedTransport, type Transport } from './transport'
@@ -32,13 +32,15 @@ export interface Notifications {
   'pdn.progress': PdnProgress
   'pdn.fullwave.progress': FullwaveProgress
   'tree.progress': TreeProgress
+  'fix.progress': TreeProgress
+  'si.progress': SiProgress
 }
 export type NotifyMethod = keyof Notifications
 
 export class EngineClient {
   private core: RpcCore
   private progressCbs: { [M in NotifyMethod]: Set<(p: Notifications[M]) => void> } = {
-    'dc.progress': new Set(), 'pdn.progress': new Set(), 'pdn.fullwave.progress': new Set(), 'tree.progress': new Set(),
+    'dc.progress': new Set(), 'pdn.progress': new Set(), 'pdn.fullwave.progress': new Set(), 'tree.progress': new Set(), 'fix.progress': new Set(), 'si.progress': new Set(),
   }
 
   constructor(t: Transport, log: (l: LogLine) => void = () => {}) {

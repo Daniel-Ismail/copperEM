@@ -271,9 +271,12 @@ def test_no_return_source_is_guessed():
     assert ref is None and "U1 makes this supply but has no pad on GND" in why
 
 
-def test_no_current_is_ever_suggested():
-    load = rails_of(make(*BUCK))["+3V3"].loads[0]
-    assert not any("current" in k or k.endswith("_a") for k in vars(load))
+def test_a_suggested_current_always_says_what_it_rests_on(kria_board):
+    for r in suggest_rails(kria_board)[0]:
+        for o in r.loads:
+            if o.current:
+                assert o.likely and o.current.why and o.current.basis in ("datasheet", "assumed")
+                assert o.current.amps is None or o.current.amps > 0
 
 
 def test_ldo_and_ferrite_bead_are_followed_in_the_direction_of_the_supply():
@@ -360,6 +363,140 @@ def test_rpc():
     s.board = lambda params: make(*BUCK)
     d = s.m_rails_suggest({"board_id": "x"})
     assert {r["net"] for r in d["rails"]} == {"+VIN", "+3V3"}
-    assert d["rails"][0]["loads"][0].keys() == {"ref", "value", "kind", "reason", "pads", "on_ref_net", "likely"}
+    assert d["rails"][0]["loads"][0].keys() == {"ref", "value", "kind", "reason", "pads", "on_ref_net", "likely",
+                                                  "current", "feeds", "switching"}
     with pytest.raises(Exception, match="netclasses must be an object"):
         s.m_rails_suggest({"board_id": "x", "netclasses": [1]})
+
+
+# ---- jumpers and starting currents -------------------------------------------------------------------------------------
+# After Daniel's board: an LDO makes +3V3, and jumpers and a 0R link pass it on to the microcontroller's own nets.
+JUMPED = [("J1", "Screw_Terminal", {"1": "+5V", "2": "GND"}),
+          ("IC1", "LDL212DR", {"1": ("+3V3", "VOUT"), "8": ("+5V", "VIN"), "2": ("GND", "GND")}),
+          ("U3", "PCA9615_Module", {"1": ("+3V3", "VDD"), "2": ("GND", "GND")}),
+          ("U4", "TXS0108EPW", {"2": ("+3V3", "VCCA"), "11": ("GND", "GND")}),
+          ("J12", "1862123", {"1": "+3V3", "2": "GND"}), ("J14", "502570-0893", {"4": "+3V3", "6": "GND"}),
+          ("JP2", "Jumper_2_Open", {"1": "+3V3", "2": "+3V3_H7"}),
+          ("JP12", "Jumper_2_Bridged", {"1": "+3V3", "2": "Net-(D14-A)"}),
+          ("D14", "LED_GREEN", {"2": "Net-(D14-A)", "1": "Net-(D14-K)"}), ("R9", "1k", {"1": "Net-(D14-K)", "2": "GND"}),
+          ("U1", "STM32H743ZIT6", {"1": ("+3V3_H7", "VDD"), "2": ("+3V3_H7", "VDD"), "3": ("GND", "VSS")}),
+          ("U7", "24LC256", {"8": ("+3V3_H7", "VCC"), "4": ("GND", "VSS")})]
+
+
+def loads(rail):
+    return {o.ref: o for o in rail.loads if o.likely and o.ref != rail.source}
+
+
+def test_a_jumper_drawn_open_is_taken_as_bridged_and_feeds_the_net_behind_it():
+    r = rails_of(make(*JUMPED))
+    (j2, j12) = r["+3V3"].jumpers
+    assert (j2.ref, j2.other, j2.drawn, j2.state, j2.set_by_user, j2.conflict) == ("JP2", "+3V3_H7", "open", "bridged", False, False)
+    assert (j12.ref, j12.drawn, j12.state) == ("JP12", "bridged", "bridged")
+    assert loads(r["+3V3"])["JP2"].feeds == ["+3V3_H7"]
+    assert r["+3V3_H7"].source == "JP2" and r["+3V3_H7"].sources[0].return_ref == "IC1"
+
+
+def test_a_jumper_the_user_sets_open_passes_nothing_on():
+    r = rails_of(make(*JUMPED), jumpers={"JP2": "open"})
+    assert "JP2" not in loads(r["+3V3"])
+    assert r["+3V3_H7"].source is None
+    assert [(j.ref, j.state, j.set_by_user) for j in r["+3V3_H7"].jumpers] == [("JP2", "open", True)]
+
+
+def test_a_jumper_between_two_supplies_stays_open_and_is_marked():
+    b = [*JUMPED, ("IC2", "LDO", {"1": ("+3V3_H7", "VOUT"), "2": ("+5V", "VIN"), "3": ("GND", "GND")})]
+    j = rails_of(make(*b))["+3V3"].jumpers[0]
+    assert (j.ref, j.state, j.conflict) == ("JP2", "open", True)
+    assert rails_of(make(*b))["+3V3_H7"].source == "IC2"
+
+
+def test_two_jumpers_choose_the_supply_of_a_net():
+    b = [*JUMPED, ("JP3", "Jumper_2_Open", {"1": "+5V", "2": "+3V3_H7"})]
+    assert rails_of(make(*b))["+3V3_H7"].source is None
+    assert rails_of(make(*b), jumpers={"JP3": "open"})["+3V3_H7"].source == "JP2"
+
+
+def test_a_three_way_jumper_is_named_on_both_sides_but_not_decided():
+    b = [*JUMPED, ("JP4", "Jumper_3_Open", {"1": "+5V", "2": "V_SEL", "3": "+3V3"}),
+         ("U8", "AT24", {"8": ("V_SEL", "VCC"), "4": ("GND", "VSS")}), ("U9", "AT24", {"8": ("V_SEL", "VCC"), "4": ("GND", "VSS")})]
+    r = {x.net: x for x in suggest_rails(make(*b), {"V_SEL": "power"})[0]}
+    jp = next(o for o in r["+3V3"].loads if o.ref == "JP4")
+    assert not jp.likely and "three nets" in jp.reason
+    assert r["V_SEL"].source is None and "JP4" in [o.ref for o in r["V_SEL"].sources]
+
+
+SELECT = [*JUMPED, ("JP6", "Jumper_3_Bridged12", {"1": "+5V", "2": "V_EXT", "3": "+3V3"}),
+          ("J6", "RJ45", {"1": "V_EXT", "2": "GND"}), ("J7", "RJ45", {"1": "V_EXT", "2": "GND"})]
+
+
+def select(**jumpers):
+    return {x.net: x for x in suggest_rails(make(*SELECT), {"V_EXT": "power"}, jumpers=jumpers)[0]}
+
+
+def test_a_three_way_jumper_drawn_bridged_passes_the_supply_it_is_drawn_to():
+    r = select()
+    assert (r["V_EXT"].source, r["V_EXT"].voltage) == ("JP6", 5.0) and "+5V" in r["V_EXT"].voltage_reason
+    assert loads(r["+5V"])["JP6"].current.amps == 1.0 and "JP6" not in [o.ref for o in r["+3V3"].loads]
+    j = next(j for j in r["+3V3"].jumpers if j.ref == "JP6")
+    assert (j.other, j.drawn, j.state) == ("", "1-2", "1-2")
+    assert j.ways == {"1-2": ["+5V", "V_EXT"], "2-3": ["V_EXT", "+3V3"]}
+
+
+def test_a_three_way_jumper_follows_the_user():
+    r = select(JP6="2-3")
+    assert (r["V_EXT"].source, r["V_EXT"].voltage) == ("JP6", 3.3)
+    assert "JP6" in loads(r["+3V3"]) and "JP6" not in loads(r["+5V"])
+    r = select(JP6="open")
+    assert r["V_EXT"].source is None and "JP6" not in [o.ref for o in r["+5V"].loads + r["+3V3"].loads]
+
+
+def test_a_whole_board_is_not_taken_for_its_chip_and_its_jumpers_warn():
+    b = [*JUMPED[:-2], ("U2", "NUCLEO-H755ZI-Q", {"1": ("+3V3_H7", "3V3"), "2": ("VDDA", "VDDA"), "3": ("GND", "GND")}),
+         ("JP3", "Jumper_2_Open", {"1": "+3V3", "2": "VDDA"})]
+    r = rails_of(make(*b))
+    hint = loads(r["+3V3_H7"])["U2"].current if "+3V3_H7" in r else loads(r["+3V3"])["JP2"].current
+    assert (hint.amps, hint.basis) == (0.5, "assumed")
+    assert loads(r["+3V3"])["JP3"].current.amps == 0.1  # its analog pin does not carry the board
+    assert {j.ref: j.board for j in r["+3V3"].jumpers} == {"JP2": "U2", "JP3": "U2", "JP12": ""}
+
+
+def test_the_nickname_of_a_library_says_nothing_about_the_part():
+    from emsolver.load_hints import is_board
+    assert is_board("NUCLEO-H755ZI-Q") and is_board("Discovery kit") and not is_board("USB3310C-CP")
+    b = make(*JUMPED)
+    b = replace(b, footprints=[replace(f, lib_id=f"my_devboard:{f.ref}") for f in b.footprints])
+    assert loads(rails_of(b)["+3V3"])["U3"].current.amps == 0.091
+
+
+def test_starting_currents_say_where_they_come_from():
+    got = loads(rails_of(make(*JUMPED))["+3V3"])
+    hint = lambda ref: (got[ref].current.amps, got[ref].current.basis)  # noqa: E731
+    assert hint("U3") == (0.091, "datasheet") and hint("U4") == (0.1, "datasheet")
+    assert hint("J12") == (0.5, "assumed") and hint("J14") == (0.2, "datasheet")
+    assert hint("JP12") == (0.02, "assumed") and "LED D14" in got["JP12"].current.why
+    h7 = loads(rails_of(make(*JUMPED))["+3V3_H7"])
+    assert h7["U1"].current.amps == 0.2  # two pins at 100 mA, below the 620 mA of all pins together
+    assert (h7["U7"].current.amps, h7["U7"].current.basis) == (0.1, "assumed")
+    assert got["JP2"].current.amps == pytest.approx(0.3)
+
+
+def test_a_converter_names_the_nets_it_makes_and_gets_no_number_of_its_own():
+    u1 = loads(rails_of(make(*BUCK))["+VIN"])["U1"]
+    assert (u1.current, u1.feeds, u1.switching) == (None, ["+3V3"], True)
+    ic1 = loads(rails_of(make(*JUMPED))["+5V"])["IC1"]
+    assert (ic1.feeds, ic1.switching) == (["+3V3"], False)  # +3V3_H7 is already in the loads of +3V3
+
+
+def test_a_part_that_may_draw_a_lot_gets_no_number():
+    b = [*JUMPED, ("U9", "DRV8313 motor driver", {"1": ("+3V3", "VM"), "2": ("GND", "GND")})]
+    hint = loads(rails_of(make(*b))["+3V3"])["U9"].current
+    assert hint.amps is None and "datasheet" in hint.why
+
+
+def test_rpc_takes_the_jumpers_of_the_real_board():
+    s = Server.__new__(Server)
+    s.board = lambda params: make(*JUMPED)
+    rails = {r["net"]: r for r in s.m_rails_suggest({"board_id": "x", "jumpers": {"JP2": "open"}})["rails"]}
+    assert rails["+3V3_H7"]["source"] is None
+    with pytest.raises(Exception, match="JP2 must be"):
+        s.m_rails_suggest({"board_id": "x", "jumpers": {"JP2": "closed"}})

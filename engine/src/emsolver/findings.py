@@ -37,6 +37,7 @@ from functools import cached_property
 import numpy as np
 
 from .constants import C0, EPS0, PLATING_DEFAULT_M
+from .dc.loading import DT_C, necks
 from .dc.return_net import ReturnResult
 from .dc.run import CU_THICKNESS_TOL, DcResult
 from .model import Board
@@ -63,10 +64,12 @@ FAR_NEAREST = 3  # ... of this many other parts nearest the load
 FAR_NEAR = 10 ** (-3 / 20)  # ... where the rail's |Z| is over this share of the target (3 dB under it) ...
 FAR_WINDOW = 2 ** 0.5  # ... within this factor in f (half an octave) of the part's loop resonance
 _SEV = ["fail", "warn", "info"]
-_PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
+_PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "COPPER-CURRENT": "CU", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
            "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN", "PDN-FULLWAVE": "PDN",
-           "TREE-HEADROOM": "TREE", "TREE-RISE": "TREE"}
+           "TREE-HEADROOM": "TREE", "TREE-RISE": "TREE",
+           **{r: "SI" for r in ("SI-IMPEDANCE", "SI-SKEW", "SI-MATCH", "SI-PLANE", "SI-PLANE-CHANGE", "SI-OPEN", "SI-FAB",
+                                "SI-NEIGHBOUR", "SI-OVERLAP", "SI-FOLD", "SI-POWER-REF", "SI-STUB")}}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -74,7 +77,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE" | "TREE-HEADROOM" | "TREE-RISE"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "COPPER-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE" | "TREE-HEADROOM" | "TREE-RISE" | "SI-..." (si/judge.py)
     title: str
     why: str
     fix: str
@@ -275,9 +278,10 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | N
                                at_mm=at, parts=(ref,), vias=_nearby_vias(conn, top, hot)))
     if totals is not None and budget is not None:
         items += _gnd_rise(board, spec, r, ret, totals)
-    items += _via_current(board, s.vias)
+    items += _via_current(board, s.vias) + _copper_current(board, s, spec.net)
     if totals is not None:
-        items += _via_current(board, ret.dc.solution.vias, " (return)")
+        g = ret.dc.solution
+        items += _via_current(board, g.vias, " (return)") + _copper_current(board, g, spec.ref_net, " (return)")
     items += _zone_fill_findings(board, spec)
     return _finish(items)
 
@@ -397,6 +401,33 @@ def _via_current(board: Board, vias, tag: str = "") -> list[tuple[str, Finding]]
                 f"{_pt(*at)}, or use a larger drill.",
                 eng(i, "A"), eng(lim, "A"), net=v.net, layer=v.from_layer, at_mm=at, vias=(v.name,)))
     return items
+
+
+NECK_MAX = 10  # COPPER-CURRENT findings per net
+
+
+def _copper_current(board: Board, s, net: str, tag: str = "") -> list[tuple[str, Finding]]:
+    """COPPER-CURRENT per neck of the solution's net that carries more than IPC-2221 allows its width (dc.loading), the
+    NECK_MAX worst; `tag` marks the title."""
+    found = necks(board, s)
+    items = []
+    for k, n in enumerate(found[:NECK_MAX]):
+        at = (n.x * MM, n.y * MM)
+        rest = (f" {len(found) - NECK_MAX} more places on this net are over their limit: see the current map."
+                if k == NECK_MAX - 1 and len(found) > NECK_MAX else "")
+        items.append(_make(
+            "COPPER-CURRENT", "warn", f"Narrow copper over its current limit on {n.layer}{tag}",
+            f"The copper of {net} on {n.layer} at {_pt(*at)} is {n.width * MM:.2f} mm wide and carries {eng(n.current, 'A')}; "
+            f"IPC-2221 allows {eng(n.limit, 'A')} for a {DT_C:g} K rise. That rule is for long tracks: a neck of a few "
+            f"millimetres between wide copper runs cooler.{rest}",
+            f"Widen it to {math.ceil(n.needed * MM * 20) / 20:.2f} mm, or put copper in parallel on another layer with vias at both ends.",
+            eng(n.current, "A"), eng(n.limit, "A"), net=net, layer=n.layer, at_mm=at))
+    return items
+
+
+def current_findings(board: Board, s, net: str, tag: str = "") -> list[Finding]:
+    """VIA-CURRENT and COPPER-CURRENT of one solved net: a net of the power tree that is no rail of the project."""
+    return _finish(_via_current(board, s.vias, tag) + _copper_current(board, s, net, tag))
 
 
 def _zone_fill_findings(board: Board, spec: RailSpec) -> list[tuple[str, Finding]]:

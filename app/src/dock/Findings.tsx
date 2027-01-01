@@ -3,14 +3,13 @@ import { useShallow } from 'zustand/react/shallow'
 import { Pending, Tag } from '../board/overlays/Tag'
 import type { Finding } from '../engine/types'
 import { eng } from '../format'
-import { dcTags, pdnTags, pdnUnconfirmed } from '../nets/status'
+import { dcTags, liveTag, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import { signoffPdn } from '../store/fullwave'
+import { findingPlace, signoffPort } from './findingPlace'
+import { siFindings } from '../store/si'
 import { RefillButton } from './RefillButton'
 import type { AppState } from '../store/store'
-
-/** Width of the board view when a finding is focused (brief: "a 4 mm-wide view"). */
-export const FOCUS_WIDTH_MM = 4
 
 const SEV_ORDER: Finding['severity'][] = ['fail', 'warn', 'info']
 const PILL: Record<Finding['severity'], { text: string; bg: string; fg: string }> = {
@@ -54,35 +53,52 @@ function location(f: Finding): string | null {
   return f.f_hz !== null ? eng(f.f_hz, 'Hz') : null
 }
 
-export function findingCount(s: Pick<AppState, 'dc' | 'pdn' | 'fullwave'>): number {
+export function findingCount(s: Pick<AppState, 'dc' | 'pdn' | 'fullwave' | 'tab' | 'siRun'>): number {
+  if (s.tab === 'si') return siFindings(s).length
   return (s.dc.result?.findings.length ?? 0) + (signoffPdn(s).result?.findings.length ?? 0)
 }
 
-/** The Findings dock tab: every DC and PDN finding with why, fix and provenance; a click shows it where it is. */
+/** The Findings dock tab: every DC and PDN finding (on the Signal integrity tab, that result's) with why, fix and provenance; a click shows it on the board, whatever its kind. */
 export function Findings() {
   const store = useAppStore()
   const { dc, pdn } = useApp(useShallow((s) => ({ dc: s.dc, pdn: signoffPdn(s) }))) // a full-wave check applied signs off
+  const { board, geometry } = useApp(useShallow((s) => ({ board: s.project?.board, geometry: s.geometry })))
   const linked = useApp((s) => s.link.state === 'linked')
-  const rows = useMemo(() => rowsOf(dc, pdn), [dc, pdn])
+  const { si, run } = useApp(useShallow((s) => ({ si: s.tab === 'si', run: s.siRun })))
+  const rows = useMemo(() => (si ? (run.result?.findings ?? []).map((f): Row => ({ f, tags: [liveTag(run)].filter(Boolean) as string[], pending: false }))
+    .sort((a, b) => SEV_ORDER.indexOf(a.f.severity) - SEV_ORDER.indexOf(b.f.severity)) : rowsOf(dc, pdn)), [dc, pdn, si, run])
+  const places = useMemo(() => {
+    const port = signoffPort(pdn.forRail)
+    return new Map(rows.map(({ f }) => [f.id, findingPlace(f, board, geometry, port)]))
+  }, [rows, board, geometry, pdn.forRail])
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
 
-  /** DC (at_mm): select the net, make the layer active and visible, centre a 4 mm view on it. PDN (f_hz): move the Z(f) cursor. */
-  const focus = (f: Finding) => {
-    const st = store.getState()
-    if (f.at_mm) {
-      if (f.net) st.select('net', f.net)
-      if (f.layer) st.setView({ activeLayer: f.layer, ...(st.view.visible[f.layer] === false ? { visible: { ...st.view.visible, [f.layer]: true } } : {}) })
-      st.setTab('board')
-      st.requestZoom({ kind: 'center', x: f.at_mm[0], y: f.at_mm[1], widthMm: FOCUS_WIDTH_MM })
-    } else if (f.f_hz !== null) {
-      st.setTab('pdn')
-      st.setCursorF(f.f_hz)
-    }
+  /** Selects the finding's net and parts on the board, rings its point and frames it with the board around it. */
+  const showOnBoard = (f: Finding) => {
+    const at = places.get(f.id)
+    if (!at) return
+    const { view, setView, requestZoom, pickSi } = store.getState()
+    // parts are best seen on their own side, but a heatmap on screen stays
+    const active = at.layer ?? (view.overlay === 'none' ? at.sides[0] : undefined)
+    const hidden = [...(at.layer ? [at.layer] : []), ...at.sides].filter((l) => view.visible[l] === false)
+    setView({
+      ...(active ? { activeLayer: active } : {}),
+      ...(hidden.length ? { visible: { ...view.visible, ...Object.fromEntries(hidden.map((l) => [l, true])) } } : {}),
+    })
+    store.setState((s) => ({ selection: { nets: at.nets, parts: at.parts, zones: [], vias: [], isolate: s.selection.isolate, mark: at.mark } }))
+    // on the Signal integrity tab the trace is picked too, as a click on it does
+    if (si && f.net && f.at_mm) pickSi(f.net, { x: f.at_mm[0], y: f.at_mm[1], layer: f.layer ?? undefined })
+    requestZoom(at.box ? { kind: 'box', box: at.box } : { kind: 'selection' })
+  }
+  const showOnPlot = (f: Finding) => {
+    if (f.f_hz === null) return
+    store.getState().setTab('pdn')
+    store.getState().setCursorF(f.f_hz)
   }
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n })
 
   if (!rows.length) {
-    const text = dc.result || pdn.result ? 'No findings for the results on screen.' : 'No findings yet · run DC or PDN to compute them.'
+    const text = si ? (run.result ? 'No findings for the result on screen.' : 'No findings yet · run signal integrity to compute them.') : dc.result || pdn.result ? 'No findings for the results on screen.' : 'No findings yet · run DC or PDN to compute them.'
     return <div style={{ padding: '10px 12px', color: 'var(--muted)' }}>{text}</div>
   }
   return (
@@ -92,12 +108,12 @@ export function Findings() {
         <thead><tr>{COLS.map(([h], i) => <th key={i} scope="col" style={TH}>{h}</th>)}</tr></thead>
         <tbody>
           {rows.map(({ f, tags, pending }) => {
-            const where = f.at_mm ? 'the board' : f.f_hz !== null ? 'the Z(f) plot' : null
+            const onBoard = !!places.get(f.id)
             const expanded = open.has(f.id)
             const pill = PILL[f.severity]
             return (
-              <tr key={f.id} data-finding={f.id} className="nrow" onClick={where ? () => focus(f) : undefined}
-                style={{ cursor: where ? 'pointer' : 'default' }}>
+              <tr key={f.id} data-finding={f.id} className="nrow" onClick={onBoard ? () => showOnBoard(f) : undefined}
+                style={{ cursor: onBoard ? 'pointer' : 'default' }}>
                 <td style={TD}>
                   <span style={{ font: '600 10.5px var(--font-ui)', color: pill.fg, background: pill.bg, padding: '1px 6px', borderRadius: 2 }}>{pill.text}</span>
                 </td>
@@ -121,6 +137,7 @@ export function Findings() {
                         Fix
                       </button>
                     </div>
+                    {f.rule === 'SI-PLANE' && f.net && f.layer && f.at_mm && <AcceptBreak net={f.net} layer={f.layer} at={f.at_mm} />}
                     {f.rule === 'ZONE-FILL' && <div><RefillButton /></div>}
                     {expanded && <div style={{ color: '#D4D8DE', lineHeight: 1.45, borderLeft: '2px solid #2F4A66', paddingLeft: 8, cursor: 'text', userSelect: 'text' }}
                       onClick={(e) => e.stopPropagation()}>{f.fix}</div>}
@@ -129,7 +146,7 @@ export function Findings() {
                 <td className="mono" style={TD}>{location(f) ?? <span style={{ color: '#6A717B' }}>—</span>}</td>
                 <td style={TD}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: 3 }}>
-                    <span className="mono" style={{ color: VALUE_COLOUR[f.severity], marginRight: tags.length || pending ? 0 : undefined, flexShrink: 0 }}>{f.value}</span>
+                    <span className="mono" style={{ color: VALUE_COLOUR[f.severity], marginRight: tags.length || pending ? 0 : undefined, flexShrink: 0, maxWidth: '100%' }}>{f.value}</span>
                     {tags.map((t) => <Tag key={t} text={t} />)}
                     {pending && <Pending />}
                   </div>
@@ -137,9 +154,13 @@ export function Findings() {
                 <td className="mono" style={TD}>{f.limit}</td>
                 <td style={{ ...TD, paddingTop: 4 }}>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
-                  {where && (
-                    <button type="button" className="btn" aria-label={`Show ${f.id} on ${where}`} style={{ height: 22, padding: '0 8px' }}
-                      onClick={(e) => { e.stopPropagation(); focus(f) }}>Show</button>
+                  {onBoard && (
+                    <button type="button" className="btn" aria-label={`Show ${f.id} on the board`} style={{ height: 22, padding: '0 8px' }}
+                      onClick={(e) => { e.stopPropagation(); showOnBoard(f) }}>Show on board</button>
+                  )}
+                  {f.f_hz !== null && (
+                    <button type="button" className="btn" aria-label={`Show ${f.id} on the Z(f) plot`} style={{ height: 22, padding: '0 8px' }}
+                      onClick={(e) => { e.stopPropagation(); showOnPlot(f) }}>Z(f) plot</button>
                   )}
                   {f.items.length > 0 && (
                     <button type="button" className="btn" disabled={!linked} aria-label={`Select ${f.id} in KiCad`} style={{ height: 22, padding: '0 8px' }}
@@ -153,6 +174,26 @@ export function Findings() {
           })}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+/** Accepts a broken plane with a reason, which the project and the report keep. */
+function AcceptBreak({ net, layer, at }: { net: string; layer: string; at: [number, number] }) {
+  const store = useAppStore()
+  const running = useApp((s) => s.running !== null)
+  const [reason, setReason] = useState<string | null>(null)
+  const save = () => { if (reason?.trim()) void store.getState().acceptBreak(net, layer, at, reason) }
+  if (reason === null) {
+    return <div><button type="button" className="btn" style={{ height: 22, padding: '0 8px' }} disabled={running}
+      onClick={(e) => { e.stopPropagation(); setReason('') }}>Accept with a reason…</button></div>
+  }
+  return (
+    <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+      <input autoFocus aria-label={`Reason to accept the broken plane under ${net}`} value={reason} placeholder="Why is this gap harmless?" style={{ flex: '1 1 0', minWidth: 0, height: 22, padding: '0 6px' }}
+        onChange={(e) => setReason(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setReason(null) }} />
+      <button type="button" className="btn" style={{ height: 22, padding: '0 8px' }} disabled={running || !reason.trim()} onClick={save}>Accept</button>
+      <button type="button" className="btn" style={{ height: 22, padding: '0 8px' }} onClick={() => setReason(null)}>Cancel</button>
     </div>
   )
 }

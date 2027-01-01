@@ -1,8 +1,8 @@
-import { fit, worldToScreen } from './camera'
+import { fit, worldToScreen, type Box } from './camera'
 import { NET_DIM, NET_HIDDEN, NET_HIGHLIGHT, NET_NORMAL } from './renderer'
 import type { Footprint, LayerGeometry } from '../engine/types'
 import type { HitIndex } from './hit'
-import { buildNetColours, buildNetState, fitInView, LEGEND_W, RULER_L, RULER_T, regionOfSelection, viewArea } from './view'
+import { buildNetColours, buildNetState, fitClear, fitInArea, fitInView, LEGEND_W, navSpace, RULER_L, RULER_T, regionOfSelection, viewArea } from './view'
 import { CLASS_COLOURS } from '../theme/classes'
 
 const nets = ['GND', 'VDD', 'SIG']
@@ -62,4 +62,16 @@ test('regionOfSelection: nets, zones, parts and vias, padded by 2 mm; null for a
   expect(regionOfSelection({ ...none, nets: ['A'] }, idx, fps, geometry)).toEqual({ x0: 8, y0: 8, x1: 22, y1: 17 })
   const b = regionOfSelection({ ...none, nets: ['A'], parts: ['U1'], vias: ['0'] }, idx, fps, geometry)!
   expect(b).toEqual({ x0: -2, y0: -2, x1: 42.5, y1: 17 })
+})
+
+test('a box fit moves clear of the navigator only when it would cover a part to show', () => {
+  const area = viewArea(1000, 600, false), lim = { min: 0.1, max: 1e4 }, nav = navSpace({ x0: 0, y0: 0, x1: 100, y1: 60 })
+  const box: Box = { x0: 0, y0: 0, x1: 50, y1: 30 }
+  const free = fitInArea(box, 1000, 600, area, lim)
+  expect(fitClear(box, [{ x0: 40, y0: 2, x1: 42, y1: 4 }], 1000, 600, area, lim, nav)).toEqual(free)
+  const part: Box = { x0: 1, y0: 26, x1: 3, y1: 28 } // bottom left, under the navigator
+  const cam = fitClear(box, [part], 1000, 600, area, lim, nav)
+  const [x0] = worldToScreen(cam, 1000, 600, part.x0, part.y0), [, y1] = worldToScreen(cam, 1000, 600, part.x1, part.y1)
+  expect(x0 >= area.x + nav.w || y1 <= area.y + area.h - nav.h).toBe(true)
+  expect(cam.zoom).toBeLessThan(free.zoom)
 })

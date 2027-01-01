@@ -158,7 +158,7 @@ def _edges(p: _Parts, ground: str, questions: list[str]) -> list[tuple[Converter
                                   sense_ref=_sense(p, reg, sw_net, n, d)), f"boost: {ind} draws from {_short(net)}"))
             made.add((reg, n))
         for ref in p.through.get(net, ()):
-            src = next(iter(p.nets_of[ref] - {net}))
+            src = next(iter(p.joined(ref) - {net}))
             diode = p.prefix(ref) == "D"
             r = shunt_ohms(p.value(ref)) if p.prefix(ref) == "R" else 0.0 if diode else None
             out.append((Link(ref, src, net, r, "diode" if diode else "link"), fed[ref][1]))
@@ -203,9 +203,9 @@ def _dead_ends(p: _Parts, tree: PowerTree) -> PowerTree:
 
 
 def detect_tree(board: Board, overrides: dict | None = None, netclasses: dict[str, str] | None = None,
-                supply_ref: str = "") -> TreeProposal:
+                supply_ref: str = "", jumpers: dict[str, str] | None = None) -> TreeProposal:
     """The tree from the part most of the board hangs on, or from `supply_ref`."""
-    p = _Parts(board, classify(board, overrides, netclasses))
+    p = _Parts(board, classify(board, overrides, netclasses), jumpers)
     grounds = [n for n in p.on_net if is_ground_name(n)]
     if not grounds:
         return TreeProposal(None, [], questions=["no ground net found by name"])
@@ -234,11 +234,11 @@ def detect_tree(board: Board, overrides: dict | None = None, netclasses: dict[st
 
 
 def open_parts(board: Board, tree: PowerTree, rails: list[RailSpec], overrides: dict | None = None,
-               netclasses: dict[str, str] | None = None) -> list[OpenPart]:
+               netclasses: dict[str, str] | None = None, jumpers: dict[str, str] | None = None) -> list[OpenPart]:
     """What draws or returns current on the tree's ground and is neither in the tree nor ignored, so no rail of the tree can
     be signed off: every output of a converter, the likely loads of every power net (on the tree or not), and the loads of
     the project's rails that are not on the tree."""
-    p = _Parts(board, classify(board, overrides, netclasses))
+    p = _Parts(board, classify(board, overrides, netclasses), jumpers)
     ground, on_tree = tree.ground, set(tree.nets())
     entered = {(tree.supply.net, tree.supply.ref)}
     for c in tree.converters:
