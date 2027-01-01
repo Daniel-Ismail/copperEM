@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from ..dc.loading import copper_share
 from ..dc.network import DcSetupError, DcSolution, Rail, Terminal, solve_dc_once
 from ..dc.return_net import ReturnResult
 from ..dc.run import CONVERGENCE_TOL, CU_THICKNESS_TOL, MIN_REFINEMENT, DcResult, auto_h
@@ -117,6 +118,7 @@ class TreeResult:
     h: dict[str, float]
     currents: dict[str, dict[str, float]] = field(default_factory=dict)  # net -> part -> A at full load
     warnings: list[str] = field(default_factory=list)  # of the whole tree
+    solved: dict[str, Rail] = field(default_factory=dict)  # every net as its full-load map was solved (the ground's included)
 
 
 @dataclass(frozen=True)
@@ -554,13 +556,17 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
     rest = [n for n in cu if n not in final]
     for n, (_, s) in solve(rest, {n: fine[n].h for n in rest}, [], amps).items():
         final[n] = s
+    final = {n: replace(s, loading=copper_share(board, s, cu[n])) for n, s in final.items()}
 
     try:
         thin = _Case(_copper(m, fine, g, 1 / (1 - CU_THICKNESS_TOL)))
     except TreeCollapse:
         thin = None  # passes only with nominal copper: said in the rails' notes
-    return _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_in, final, temp, open_parts or [], whole,
+    res = _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_in, final, temp, open_parts or [], whole,
                    [c for c in idle if c.ref not in whole.ignored], [x.ref for x in changed_parts(board, tree)])
+    res.solved = {n: Rail(n, Terminal(source[n], voltage=0.0), [replace(t, current=amps[n].get(t.ref, 0.0)) for t in sinks[n]], temp)
+                  for n in cu}
+    return res
 
 
 def _copper(m: _Model, units: dict[str, _Unit], g: str, scale: float = 1.0) -> _Copper:
@@ -631,6 +637,10 @@ def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_
     todo = [x.ref for x in (*tree.converters, *tree.links) if not x.confirmed]
     if todo:
         notes.append(Note(f"power tree not confirmed: {', '.join(todo)}", UNVALIDATED))
+    for net, spec in m.rails.items():
+        refs = [ref for ref, a in spec.sinks if ref in spec.assumed and a > 0 and f"{ref} on {net}" not in m.replaced]
+        if refs:
+            notes.append(Note(f"load currents of {net} not confirmed: {', '.join(refs)}", UNVALIDATED))
     if idle:
         notes.append(Note("no load current entered behind " + ", ".join(f"{c.ref} ({c.out_net})" for c in idle)
                           + ": solved at 0 A. Enter its loads, or mark it as ignored", UNVALIDATED))

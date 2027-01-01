@@ -636,6 +636,19 @@ class KipyPort:
         except PortError as e:  # the map is on the board: only harder to read
             self._log(f"link: the layers could not be hidden behind the map: {e}")
 
+    def frame_map(self) -> None:
+        """Frame the view on the map: KiCad can only frame what is selected, so it is selected for that moment."""
+        board = self._doc_board()
+
+        def pick() -> None:
+            board.clear_selection()
+            board.add_to_selection(self._maps(board))
+        self._doc_call("map view", pick)
+        try:
+            self.zoom_to_selection()
+        finally:
+            self._doc_call("map view", board.clear_selection)
+
     def _shown(self, board) -> set[int]:
         """The visible layers among the board's own (KiCad also lists layers the board does not have)."""
         return set(board.get_visible_layers()) & set(board.get_enabled_layers())

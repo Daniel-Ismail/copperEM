@@ -120,6 +120,21 @@ test('clicking a PDN fail or a model warning shows its parts on the board', asyn
   expect(st.zoomRequest?.target).toEqual({ kind: 'selection' })
 })
 
+test('on the Signal integrity tab a finding is shown there, with its trace picked', async () => {
+  await act(() => store.getState().runAll())
+  const f = { ...store.getState().dc.result!.findings.find((x) => x.id === 'IR-001')!, id: 'SI-001', rule: 'SI-PLANE', net: 'SIG' }
+  const pickSi = vi.fn()
+  act(() => store.setState((s) => ({ tab: 'si' as const, pickSi, siRun: { ...s.siRun, result: { findings: [f], checks: [] } as unknown as NonNullable<typeof s.siRun.result> } })))
+  mount()
+  fireEvent.click(screen.getByRole('tab', { name: /^Findings/ }))
+  fireEvent.click(row('SI-001'))
+  const st = store.getState()
+  expect(st.tab).toBe('si')
+  expect(pickSi).toHaveBeenCalledWith('SIG', { x: 92.5, y: 33, layer: 'In2.Cu' })
+  expect(st.selection.mark).toEqual({ x: 92.5, y: 33, label: 'SI-001' })
+  expect(st.zoomRequest?.target.kind).toBe('box')
+})
+
 test('the Z(f) plot button of a PDN finding moves the Z(f) cursor', async () => {
   await act(() => store.getState().runAll())
   mount()

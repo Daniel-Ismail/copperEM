@@ -56,6 +56,7 @@ MAX_MARKERS, MAX_LABEL = 500, 200
 DEFAULT_R_MM, MAX_R_MM = 1.5, 50.0
 LABEL_PREFIX = MARKER_PREFIX
 MAX_MAP_CELLS = 16_000_000
+MAX_OUTLINE = 5000  # points of one outline
 COMMENTS_OFF_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
                     "then place the markers again")
 COMMENTS_OFF_MAP_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
@@ -124,10 +125,17 @@ def _map_image(params: dict) -> MapImage:
     if (not isinstance(rings, list) or len(rings) > MAX_MARKERS
             or not all(isinstance(p, list) and len(p) == 2 and all(_finite(c) for c in p) for p in rings)):
         raise RpcError(INVALID_PARAMS, f"parameter 'rings_mm' must be a list of at most {MAX_MARKERS} [x, y]")
+    outlines = params.get("outlines_mm") or []
+    if (not isinstance(outlines, list) or len(outlines) > MAX_MARKERS
+            or not all(isinstance(s, list) and 3 <= len(s) <= MAX_OUTLINE for s in outlines)
+            or not all(isinstance(p, list) and len(p) == 2 and all(_finite(c) for c in p) for s in outlines for p in s)):
+        raise RpcError(INVALID_PARAMS, f"parameter 'outlines_mm' must be a list of at most {MAX_MARKERS} closed lines, each "
+                                       f"3 to {MAX_OUTLINE} [x, y]")
     drop = np.frombuffer(raw, "<f4").reshape(ny, nx)
     if not np.isfinite(drop).any():
         raise RpcError(INVALID_PARAMS, "the map has no copper on this layer")
-    png, px, w, hgt = value_map_png(drop, vmax, h, [(x - x0, y - y0) for x, y in rings])
+    png, px, w, hgt = value_map_png(drop, vmax, h, [(x - x0, y - y0) for x, y in rings],
+                                    outlines=[[(x - x0, y - y0) for x, y in shape] for shape in outlines])
     return MapImage(png, x0 + w * px / 2, y0 + hgt * px / 2, px)
 
 
@@ -500,6 +508,9 @@ class LinkServer(Endpoint):
 
     def m_link_map_show(self, params: dict) -> dict:
         image = _map_image(params)
+        zoom = params.get("zoom", False)
+        if not isinstance(zoom, bool):
+            raise RpcError(INVALID_PARAMS, "parameter 'zoom' must be a boolean")
         sha = params.get("sha256")
         if not isinstance(sha, str) or not sha:
             raise RpcError(INVALID_PARAMS, "parameter 'sha256' must be the hash of the board that was solved")
@@ -510,6 +521,9 @@ class LinkServer(Endpoint):
             if not self._kicad("map", lambda: self.port.layer_enabled("Cmts.User")):
                 raise RpcError(COMMENTS_OFF, COMMENTS_OFF_MAP_MSG)  # never enabled by the link
             self._kicad("map", lambda: self.port.show_map(image))
+            if zoom:
+                self._own = (frozenset(), self.clock())  # nothing is selected afterwards: no user's choice to pass on
+                self._then("zoom", self.port.frame_map)
             return {"shown": True}
 
     def m_link_map_clear(self, params: dict) -> dict:

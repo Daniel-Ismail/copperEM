@@ -5,6 +5,7 @@ import type { TreeCheck, TreeProposal, TreeResult } from '../engine/types'
 import { eng } from '../format'
 import { useApp, useAppStore } from '../store/context'
 import { onTree } from '../store/tree'
+import { Assumed } from './Assumed'
 import { Hint } from './Hint'
 import type { HintKey } from './hints'
 import {
@@ -38,7 +39,7 @@ export function PowerTreeDialog() {
 function Dialog() {
   const store = useAppStore()
   const titleId = useId()
-  const { project, running, run, phase } = useApp(useShallow((s) => ({ project: s.project!, running: s.running !== null, run: s.treeRun, phase: s.phase })))
+  const { project, panel, running, run, phase } = useApp(useShallow((s) => ({ project: s.project!, panel: s.kicadPanel, running: s.running !== null, run: s.treeRun, phase: s.phase })))
   const [draft, setDraft] = useState<TreeDraft | null>(() => (project.tree ? draftOf(project.tree, project.rails) : null))
   const [found, setFound] = useState<TreeProposal | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -101,7 +102,14 @@ function Dialog() {
       return true
     } catch (e) { setCheck({ error: msg(e), missing: [], idle: [], open: [], fingerprints: {}, changed: [] }); return false }
   }
-  const solve = async () => { if (!dirty || await save()) void store.getState().runTree() }
+  const solve = async () => {
+    if (dirty && !await save()) return
+    if (!panel) { void store.getState().runTree(); return }
+    // beside KiCad the run is on KiCad's board as it is now, and its result is in the small window
+    store.getState().setKicadWhole(true)
+    close()
+    void store.getState().runInKicad()
+  }
   const setUpRails = async () => {
     if (errors.length) { setAsking(true); return } // unfinished entries cannot be saved: ask before they are lost
     if (dirty && touched && !await save()) return
@@ -199,7 +207,7 @@ function Dialog() {
               <button type="button" className="btn" onClick={leave}>{dirty ? 'Cancel' : 'Close'}</button>
               <button type="button" className="btn" disabled={!draft || !dirty || errors.length > 0 || running} onClick={() => void save()}>Save</button>
               <button type="button" className="btn" disabled={!draft || !!blocked || !check || running} onClick={() => void solve()}
-                style={!draft || blocked || !check || running ? undefined : primary}>{dirty ? 'Save and solve' : 'Solve'}</button>
+                style={!draft || blocked || !check || running ? undefined : primary}>{panel ? (dirty ? 'Save and run on this layout' : 'Run on this layout') : dirty ? 'Save and solve' : 'Solve'}</button>
             </>
           )}
         </div>
@@ -371,11 +379,12 @@ function Loads({ net, draft, edit, setUp }: { net: string; draft: TreeDraft; edi
             const bad = loadError(l), change = (patch: Partial<LoadDraft>) => set((x) => x.map((y, k) => (k === i ? { ...y, ...patch } : y)))
             return (
               <div key={i} title={bad ?? undefined} style={{ display: 'grid', gridTemplateColumns: '1fr 74px 74px 18px', gap: 4, alignItems: 'center' }}>
-                <input aria-label={`Load ${i + 1} ref`} value={l.ref} spellCheck={false} style={full} onChange={(e) => change({ ref: e.target.value })} />
+                <input aria-label={`Load ${i + 1} ref`} value={l.ref} spellCheck={false} style={full} onChange={(e) => change({ ref: e.target.value, assumed: undefined })} />
                 <input aria-label={`${l.ref || `Load ${i + 1}`} highest current A`} aria-invalid={!!bad || undefined} value={l.max} placeholder="enter" spellCheck={false}
-                  style={{ ...full, ...(bad ? { borderColor: l.max.trim() ? 'var(--fail)' : '#6B5A24' } : {}) }} onChange={(e) => change({ max: e.target.value })} />
+                  style={{ ...full, ...(bad ? { borderColor: l.max.trim() ? 'var(--fail)' : '#6B5A24' } : {}) }} onChange={(e) => change({ max: e.target.value, assumed: undefined })} />
                 <input aria-label={`${l.ref || `Load ${i + 1}`} lowest current A`} value={l.min} placeholder="0" spellCheck={false} style={full} onChange={(e) => change({ min: e.target.value })} />
                 <button type="button" className="ib" aria-label={`Remove load ${l.ref || i + 1}`} style={{ width: 18, height: 18, fontSize: 14 }} onClick={() => set((x) => x.filter((_, k) => k !== i))}>×</button>
+                {l.assumed && <div style={{ gridColumn: '1 / -1' }}><Assumed part={l.ref} why={l.assumed} onConfirm={() => change({ assumed: undefined })} /></div>}
               </div>
             )
           })}

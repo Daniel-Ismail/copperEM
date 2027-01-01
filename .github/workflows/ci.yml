@@ -83,7 +83,7 @@ jobs:
           fi
           changed="$(mktemp)"
           git diff --name-only "$BASE...$HEAD" > "$changed"
-          if grep -E '^(engine/src/emsolver/pdn/fullwave/|validation/test_fullwave_)' "$changed" > /dev/null; then
+          if grep -E '^(engine/src/emsolver/pdn/fullwave/|engine/src/emsolver/si/field\.py|validation/test_fullwave_|validation/test_si_openems)' "$changed" > /dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

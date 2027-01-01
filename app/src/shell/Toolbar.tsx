@@ -18,7 +18,9 @@ export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export type ZoomKind = 'fit' | 'in' | 'out' | 'selection'
 
 /** The main toolbar: board, tools, zoom, panel toggles and focus mode, sign-off report, Run. Never wraps. */
-export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, onExport, onRun, running, canRun, hasBoard, caption, crossProbe, solveLive }: {
+export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, onExport, onRun, running, canRun, hasBoard, caption, crossProbe, solveLive, runs = 'power' }: {
+  /** what Run solves: the active rail's DC and PDN, or the signals */
+  runs?: 'power' | 'si'
   layout: Layout
   onLayout: (l: Layout) => void
   tool: Tool
@@ -73,7 +75,7 @@ export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, o
       )}
       <div style={{ flex: '1 1 auto', minWidth: 8 }} />
       {caption && <span style={{ fontSize: 11.5, color: 'var(--muted)', marginRight: 8, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{caption}</span>}
-      <button type="button" aria-label="Run all (DC and PDN)" title="Run all: DC IR drop, then PDN impedance" disabled={running || !canRun} onClick={onRun}
+      <button type="button" aria-label={runs === 'si' ? 'Run signal integrity' : 'Run all (DC and PDN)'} title={runs === 'si' ? 'Run signal integrity' : 'Run all: DC IR drop, then PDN impedance'} disabled={running || !canRun} onClick={onRun}
         className="run" style={{
           display: 'flex', alignItems: 'center', gap: 6, height: 22, padding: '0 12px', flex: '0 0 auto', border: '1px solid #2F6FAE', borderRadius: 3,
           background: '#1F4D7A', color: '#EAF4FF', font: '600 12px var(--font-ui)', cursor: 'pointer',

@@ -531,6 +531,12 @@ class FakePort:
             self._enter("clear_markers")
             return self._markers.clear_markers()
 
+    def frame_map(self) -> None:
+        with self.lock:
+            self._enter("frame_map")
+            self.sel = []
+            self.zooms += 1
+
     def show_map(self, image) -> None:
         with self.lock:
             self._enter("show_map")

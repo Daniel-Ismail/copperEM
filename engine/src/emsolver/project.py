@@ -1,5 +1,6 @@
-"""Project file (TOML): which board, which rails, which loads and limits. Version 1, or 2 when it has a power tree: an
-engine that does not know the tree must refuse the file, not sign its rails off without it."""
+"""Project file (TOML): which board, which rails, which loads and limits. Version 1, 2 when it has a power tree, 3
+when it has signal integrity settings, 4 when a load current is a suggestion nobody has confirmed: an engine that does not
+know them must refuse the file, not drop them and sign the board off without them."""
 
 from __future__ import annotations
 
@@ -13,9 +14,12 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .power.tree import PowerTree
+    from .si.spec import SiSpec
 
 SUPPORTED_VERSION = 1
 TREE_VERSION = 2  # of a file with a [tree] table (emsolver.power)
+SI_VERSION = 3  # of a file with an [si] table (emsolver.si), with or without a [tree]
+ASSUMED_VERSION = 4  # of a file with an `assumed` sink, with or without the others
 PLANE_MODELS = ("2d", "cavity")  # per rail: the 2D plane model (default) or the legacy lumped node + rectangle cavity
 
 
@@ -52,6 +56,8 @@ class RailSpec:
     return_ref: str = ""
     # the lowest current of a sink, A, by ref (0 where not given): what the power tree's worst case may take a load down to
     sink_min: dict[str, float] = field(default_factory=dict)
+    # where a sink's current came from, by ref, while it is a suggestion the user has not confirmed: no sign-off with one
+    assumed: dict[str, str] = field(default_factory=dict)
 
     def settings(self) -> dict:
         return {"net": self.net, "ref_net": self.ref_net, "voltage": self.voltage, "ripple_pct": self.ripple_pct,
@@ -62,7 +68,8 @@ class RailSpec:
                 "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model,
                 **({} if self.local_two_pad else {"local_two_pad": False}),  # only when off: settings as before
                 **({"return_source": self.return_ref} if self.return_ref else {}),  # only when given
-                **({"sink_min": dict(self.sink_min)} if self.sink_min else {})}
+                **({"sink_min": dict(self.sink_min)} if self.sink_min else {}),
+                **({"assumed": dict(self.assumed)} if self.assumed else {})}
 
 
 @dataclass(frozen=True)
@@ -75,6 +82,8 @@ class Project:
     view3d: dict = field(default_factory=dict)  # the optional [view3d] table; the app owns it
     plane_model_defaulted: list[str] = field(default_factory=list)  # nets of the rails whose file has no plane_model
     tree: PowerTree | None = None  # the power tree, when the project has one
+    si: SiSpec | None = None  # the signal integrity settings, when the project has them
+    jumpers: dict[str, str] = field(default_factory=dict)  # ref -> one of JUMPER_STATES: on the real board, as the user set it
 
 
 def _num(d: dict, key: str, where: str, default=None) -> float:
@@ -112,10 +121,12 @@ def load_project(path: str | Path) -> Project:
     except tomllib.TOMLDecodeError as e:
         raise ProjectError(f"{path.name}: {e}") from e
     version = data.get("version")
-    if isinstance(version, bool) or version not in (SUPPORTED_VERSION, TREE_VERSION):
+    if isinstance(version, bool) or version not in (SUPPORTED_VERSION, TREE_VERSION, SI_VERSION, ASSUMED_VERSION):
         raise ProjectError(f"{path.name}: project file version {version} is not supported "
-                           f"(this engine reads version {SUPPORTED_VERSION} and {TREE_VERSION})")
-    if "tree" in data and version != TREE_VERSION:
+                           f"(this engine reads versions {SUPPORTED_VERSION} to {ASSUMED_VERSION})")
+    if "si" in data and version < SI_VERSION:
+        raise ProjectError(f"{path.name}: a project with an [si] table must have version = {SI_VERSION}")
+    if "tree" in data and version < TREE_VERSION:
         raise ProjectError(f"{path.name}: a project with a [tree] table must have version = {TREE_VERSION}")
     if not isinstance(data.get("board"), str):
         raise ProjectError(f"{path.name}: missing 'board' (path to the .kicad_pcb file)")
@@ -127,11 +138,14 @@ def load_project(path: str | Path) -> Project:
                                "table")
     two_pad = _pdn_table(data.get("pdn", {}))
     rails = [replace(rail_spec_from_dict(r, i), local_two_pad=two_pad) for i, r in enumerate(raw_rails, start=1)]
+    if version < ASSUMED_VERSION and (bad := [s.net for s in rails if s.assumed]):
+        raise ProjectError(f"{path.name}: {bad[0]} has an 'assumed' load current, so the file must have version = {ASSUMED_VERSION}")
     overrides = dict(data.get("classify", {}).get("overrides", {}))
     view3d = parse_view3d(data["view3d"]) if "view3d" in data else {}
     defaulted = [spec.net for spec, r in zip(rails, raw_rails) if "plane_model" not in r]
     return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides, view3d, defaulted,
-                   parse_tree(data["tree"]) if "tree" in data else None)
+                   parse_tree(data["tree"]) if "tree" in data else None, parse_si(data["si"]) if "si" in data else None,
+                   parse_jumpers(data.get("jumpers", {})))
 
 
 def parse_tree(d) -> PowerTree:
@@ -141,6 +155,29 @@ def parse_tree(d) -> PowerTree:
         return tree_from_dict(d)
     except TreeError as e:
         raise ProjectError(str(e)) from e
+
+
+def parse_si(d) -> SiSpec:
+    from .si.spec import SiError, si_from_dict
+
+    try:
+        return si_from_dict(d)
+    except SiError as e:
+        raise ProjectError(str(e)) from e
+
+
+JUMPER_STATES = ("open", "bridged", "1-2", "2-3")
+
+
+def parse_jumpers(v) -> dict[str, str]:
+    """The [jumpers] table: each jumper as it is on the real board."""
+    if not isinstance(v, dict):
+        raise ProjectError("[jumpers]: must be a table such as JP1 = \"bridged\"")
+    for ref, state in v.items():
+        if state not in JUMPER_STATES:
+            raise ProjectError(f"[jumpers]: {ref} must be \"open\", \"bridged\", or \"1-2\" or \"2-3\" for a jumper between "
+                               f"three nets, got {state!r}")
+    return dict(v)
 
 
 def _pdn_table(v) -> bool:
@@ -201,7 +238,7 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     sinks_raw = r.get("sinks")
     if not isinstance(sinks_raw, list) or not sinks_raw:
         raise ProjectError(f"{where}: missing 'sinks' (a list like [{{ ref = \"U1\", current_a = 2.0 }}])")
-    sinks, sink_min = [], {}
+    sinks, sink_min, assumed = [], {}, {}
     for s in sinks_raw:
         if not isinstance(s, dict) or not isinstance(s.get("ref"), str):
             raise ProjectError(f"{where}: each sink needs a 'ref'")
@@ -214,6 +251,10 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
                 raise ProjectError(f"{where} sink {s['ref']}: 'min_a' must be between 0 and 'current_a'")
             if low:
                 sink_min[s["ref"]] = low
+        if s.get("assumed") is not None:
+            if not isinstance(s["assumed"], str) or not s["assumed"].strip():
+                raise ProjectError(f"{where} sink {s['ref']}: 'assumed' must say where the current comes from")
+            assumed[s["ref"]] = s["assumed"]
     total = sum(c for _, c in sinks)
     if total <= 0:
         raise ProjectError(f"{where}: every sink current is 0 A: give each load its current_a (A)")
@@ -239,7 +280,7 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
         vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), plane_model=plane_model,
-        return_ref=_ref(r, "return_source", where, required=False), sink_min=sink_min, **flags)
+        return_ref=_ref(r, "return_source", where, required=False), sink_min=sink_min, assumed=assumed, **flags)
 
 
 def _decap_overrides(raw, where: str) -> list[dict]:
@@ -269,8 +310,11 @@ def project_to_dict(p: Project) -> dict:
     """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape (each with its
     plane_model, the default included), overrides."""
     from .power.tree import tree_to_dict
+    from .si.spec import si_to_dict
 
     return {"board": board_ref(p.board_path, p.path.parent), **({"tree": tree_to_dict(p.tree)} if p.tree else {}),
+            **({"si": si_to_dict(p.si)} if p.si else {}),
+            **({"jumpers": dict(p.jumpers)} if p.jumpers else {}),
             "rails": [dict(_rail_to_dict(r), plane_model=r.plane_model) for r in p.rails],
             "overrides": dict(p.overrides), "view3d": dict(p.view3d) if p.view3d else None}
 
@@ -278,7 +322,8 @@ def project_to_dict(p: Project) -> dict:
 def _rail_to_dict(r: RailSpec) -> dict:
     d: dict = {"net": r.net, "ref_net": r.ref_net, "voltage": r.voltage, "ripple_pct": r.ripple_pct,
                "budget_pct": r.budget_pct, "load_step_a": r.load_step_a, "fmax_hz": r.fmax_hz, "temp_c": r.temp_c,
-               "source": {"ref": r.source_ref}, "sinks": [{"ref": ref, "current_a": a, **({"min_a": r.sink_min[ref]} if ref in r.sink_min else {})}
+               "source": {"ref": r.source_ref}, "sinks": [{"ref": ref, "current_a": a, **({"min_a": r.sink_min[ref]} if ref in r.sink_min else {}),
+                                                          **({"assumed": r.assumed[ref]} if ref in r.assumed else {})}
                                                          for ref, a in r.sinks],
                "port": {"ref": r.port_ref}}
     if r.return_ref:
@@ -339,16 +384,23 @@ def _toml_table(lines: list[str], d: dict) -> None:
 
 
 def save_project(path: str | Path, board: str, rails: list[dict], overrides: dict[str, str],
-                 view3d: dict | None = None, tree: dict | None = None) -> str:
-    """Write a project file atomically and return its SHA-256: version 1, or 2 with a power tree. Bad rails, [view3d] or
-    [tree] raise ProjectError first."""
+                 view3d: dict | None = None, tree: dict | None = None,
+                 si: dict | None = None, jumpers: dict[str, str] | None = None) -> str:
+    """Write a project file atomically and return its SHA-256: version 1, 2 with a power tree, 3 with signal integrity
+    settings, 4 with an assumed load current. Bad rails, [view3d], [tree], [si] or [jumpers] raise ProjectError first."""
     if not isinstance(board, str) or not board:
         raise ProjectError("board: path to the .kicad_pcb file is required")
     specs = [rail_spec_from_dict(r, i) for i, r in enumerate(rails, start=1)]
     v3 = parse_view3d(view3d) if view3d else {}
     power = parse_tree(tree) if tree else None
-    lines = [f"version = {TREE_VERSION if power else SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
+    signals = parse_si(si) if si else None
+    signals = signals if signals and signals != type(signals)() else None  # nothing set: the file stays as without it
+    links_set = parse_jumpers(jumpers or {})
+    lines = [f"version = {ASSUMED_VERSION if any(x.assumed for x in specs) else SI_VERSION if signals else TREE_VERSION if power else SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
     _toml_table(lines, overrides)
+    if links_set:
+        lines += ["", "[jumpers]"]
+        _toml_table(lines, links_set)
     if not all(spec.local_two_pad for spec in specs):  # a project setting: any rail off turns it off
         lines += ["", "[pdn]", "local_two_pad = false"]
     for r, spec in zip(rails, specs):
@@ -373,6 +425,17 @@ def save_project(path: str | Path, board: str, rails: list[dict], overrides: dic
         for name, tables in (("converters", convs), ("links", links)):
             for t in tables:
                 lines += ["", f"[[tree.{name}]]"]
+                _toml_table(lines, t)
+    if signals:
+        from .si.spec import si_to_dict
+
+        d = si_to_dict(signals)
+        lists = {k: d.pop(k) for k in ("targets", "groups", "accepted")}
+        lines += ["", "[si]"]
+        _toml_table(lines, d)
+        for name, tables in lists.items():
+            for t in tables:
+                lines += ["", f"[[si.{name}]]"]
                 _toml_table(lines, t)
     if v3:
         lines += ["", "[view3d]"]

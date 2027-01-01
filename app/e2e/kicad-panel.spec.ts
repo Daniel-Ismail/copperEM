@@ -80,6 +80,17 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   await shot(page, 'kicad-panel-impedance')
   await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-impedance.png'))
 
+  // Capacitor help: solved changes, one shown as a close-up on the layout
+  const caps = page.getByRole('region', { name: 'Capacitor help' })
+  await caps.getByRole('button', { name: 'Check capacitors' }).click()
+  await caps.getByRole('button', { name: /^Move C\d+/ }).first().click({ timeout: 120_000 })
+  await expect.poll(() => state(page, (s) => s.kicadMap.fix as string | undefined), { timeout: 60_000 }).toMatch(/^CAP-/)
+  expect((await maps()).images).toBe(1)
+  await page.waitForTimeout(3_000) // KiCad redraws at the new zoom
+  await caps.scrollIntoViewIfNeeded()
+  await shot(page, 'kicad-panel-caps')
+  await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-caps.png'))
+
   // The capacitors found are listed with the values assumed; one typed is taken and asks for a new run
   await page.getByRole('tab', { name: 'Setup' }).click()
   await page.getByRole('button', { name: 'Capacitors' }).click()
@@ -101,6 +112,8 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   // 6. Run again, then Clear: no image, and every layer visible again
   await run.click()
   await expect.poll(async () => (await maps()).images, { timeout: 120_000 }).toBe(1)
+  await expect(page.getByRole('region', { name: 'Before and after' })).toContainText('Since the last run')
+  await shot(page, 'kicad-panel-compare')
   await page.getByRole('button', { name: 'Clear' }).click()
   await expect.poll(maps).toEqual(before)
   expect(await state(page, (s) => s.log.filter((l: any) => l.level === 'error').map((l: any) => l.text) as string[])).toEqual([])

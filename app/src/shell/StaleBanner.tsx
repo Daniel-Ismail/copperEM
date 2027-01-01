@@ -1,4 +1,5 @@
 import { Tag } from '../board/overlays/Tag'
+import { isStale } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import { diskReloadShown, staleResultShown } from '../store/store'
 
@@ -15,12 +16,14 @@ const BTN: React.CSSProperties = { height: 20, padding: '0 8px', flex: '0 0 auto
  */
 export function StaleBanner() {
   const store = useAppStore()
-  const stale = useApp(staleResultShown)
-  const reloadOnly = useApp(diskReloadShown)
+  const si = useApp((s) => s.tab === 'si')
+  // the Signal integrity tab shows its own result: the banner speaks for that one there
+  const stale = useApp((s) => (s.tab === 'si' ? !!s.siRun.result && isStale(s.siRun) : staleResultShown(s)))
+  const reloadOnly = useApp((s) => (s.tab === 'si' ? s.project !== null && s.diskChange && !(s.siRun.result && isStale(s.siRun)) : diskReloadShown(s)))
   const pending = useApp((s) => s.diskChange)
   const onDisk = useApp((s) => s.staleReason === 'disk')
   const running = useApp((s) => s.running !== null)
-  const noRail = useApp((s) => !s.project?.rails[s.activeRail]?.net)
+  const nothing = useApp((s) => (s.tab === 'si' ? !s.project?.si : !s.project?.rails[s.activeRail]?.net))
   if (!stale && !reloadOnly) return null
   const reload = pending && (
     <button type="button" className="btn" style={BTN} disabled={running}
@@ -45,8 +48,8 @@ export function StaleBanner() {
       </span>
       <div style={{ flex: '1 1 auto' }} />
       {reload}
-      <button type="button" className="btn" style={BTN} disabled={running || noRail}
-        onClick={() => { void store.getState().runAll() }}>Re-solve</button>
+      <button type="button" className="btn" style={BTN} disabled={running || nothing}
+        onClick={() => { void (si ? store.getState().runSi() : store.getState().runAll()) }}>Re-solve</button>
     </div>
   )
 }

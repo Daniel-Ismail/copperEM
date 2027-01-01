@@ -153,6 +153,9 @@ class KicadPort(Protocol):
         that holds markers and nothing else, in one commit; returns how many items were removed (a marker is two,
         groups not counted). Nothing to remove: 0 and no commit."""
 
+    def frame_map(self) -> None:
+        """Frame KiCad's view on the map that is shown. Leaves nothing selected."""
+
     def show_map(self, image: MapImage) -> None:
         """Draw `image` on Cmts.User as a reference image (which KiCad never plots) in place of the CopperEM maps on the
         board, in one undo step, and show the board so that its colours can be read: Cmts.User, Edge.Cuts, the front

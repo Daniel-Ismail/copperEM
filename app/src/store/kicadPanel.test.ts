@@ -140,3 +140,111 @@ test('the impedance map is drawn at the worst frequency, then follows the cursor
   await flush()
   expect(s.getState().kicadMap.layer).toBeNull()
 })
+
+describe('every rail on one ground', () => {
+  const tree = { supply: { ref: 'J1', net: 'VIN', voltage: 12 }, ground: 'GND', converters: [{ ref: 'U9', kind: 'buck', in_net: 'VIN', out_net: 'VDD', voltage: 0.85, out_ref: 'U3', eff_min: 0.8, eff_max: 0.9, confirmed: true }], links: [], ignored: [] }
+  const layerMap = (p: any) => ({ kind: p.kind, layer: p.layer, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 1, ny: 1, values: b64([1.4]), max: 1.4 })
+  beforeEach(() => {
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {}, tree })
+    client.on('tree.run', { job_id: 't1' })
+    client.on('tree.result', { tree, temp_c: 20, supply_a: 1, links: [], warnings: [], converters: [], rails: {}, dc_job_ids: { VDD: 'd1' },
+      findings: [{ id: 'TREE-VIA-001', rule: 'VIA-CURRENT', severity: 'warn', net: 'VIN', layer: null, at_mm: [7, 8], items: [] }],
+      layers: [{ layer: 'F.Cu', max_share: 0.4 }, { layer: 'B.Cu', max_share: 1.4 }] })
+    client.on('dc.layer_map', layerMap)
+  })
+
+  test('a board with a power tree opens on it; Run solves the live board’s tree and draws the layer nearest its limit', async () => {
+    await press()
+    expect(s.getState().kicadWhole).toBe(true)
+    await s.getState().runInKicad()
+    expect(calls('tree.run')).toHaveLength(1)
+    expect(calls('tree.run')[0]).toMatchObject({ board_id: 'live-a', tree })
+    expect(calls('dc.run')).toHaveLength(0)
+    expect(calls('dc.layer_map')[0]).toEqual({ job_id: 't1', layer: 'B.Cu', kind: 'current', of: 'rail' })
+    expect(maps()[0]).toMatchObject({ top: 1, sha256: SHA, rings_mm: [[7, 8]] })
+    expect(s.getState().kicadMap).toMatchObject({ layer: 'tree|B.Cu', top: 1 })
+  })
+
+  test('its map goes when a rail is edited, and with a change to one rail alone', async () => {
+    await press()
+    await s.getState().runInKicad()
+    s.getState().setKicadWhole(false); await flush()
+    expect(s.getState().kicadMap.layer).toBeNull()
+    s.getState().setKicadWhole(true)
+    await s.getState().showKicadMap()
+    expect(s.getState().kicadMap.layer).toBe('tree|B.Cu')
+    s.getState().updateRail(0, { voltage: 0.9 }); await flush()
+    expect(s.getState().kicadMap.layer).toBeNull()
+    const n = maps().length
+    await s.getState().showKicadMap('tree|F.Cu')
+    expect(maps()).toHaveLength(n)
+  })
+
+  const FIX = { id: 'FIX-1', kind: 'vias', text: 'Add 1 via', net: 'VIN', layers: ['F.Cu', 'B.Cu'], at_mm: [7, 8], fits: true, partial: false, share_before: 1.4, share_after: 0.8,
+    load: 'U9', drop_before_v: 0.01, drop_after_v: 0.009, takes_from: [], vias: [{ at_mm: [8, 8], diameter_mm: 0.6, drill_mm: 0.3 }],
+    copper: [{ layer: 'F.Cu', ring_mm: [[7, 7], [8, 7], [8, 9]] }, { layer: 'B.Cu', ring_mm: [[1, 1], [2, 1], [2, 2]] }], items: ['v-1'] }
+
+  test('fixes are worked out for the shown run, and one is drawn as an outline on its own layer', async () => {
+    client.on('fix.start', { job_id: 'f1' })
+    client.on('fix.result', { fixes: [FIX], left_out: 0, together: null })
+    await press()
+    await s.getState().runInKicad()
+    await s.getState().suggestFixes()
+    expect(calls('fix.start')).toEqual([{ job_id: 't1' }])
+    await s.getState().showFix('FIX-1')
+    const m = maps().at(-1) as any
+    expect(m.rings_mm).toEqual([]) // the outlines are what to look at
+    expect(m.outlines_mm).toHaveLength(2) // the via, and the copper of F.Cu only
+    expect(m.outlines_mm[0][0]).toEqual([8.3, 8])
+    expect(m).toMatchObject({ zoom: true, nx: 1, ny: 1 })
+    expect(s.getState().kicadMap).toMatchObject({ layer: 'tree|F.Cu', fix: 'FIX-1' })
+    s.getState().updateRail(0, { voltage: 0.9 }); await flush() // the fixes were for the result before
+    expect(s.getState().fixTarget()).toBeUndefined()
+    const n = maps().length
+    await s.getState().showFix('FIX-1')
+    expect(maps()).toHaveLength(n)
+  })
+
+  test('two runs are kept to compare; a run whose board changed meanwhile is not one of them', async () => {
+    await press()
+    await s.getState().runInKicad()
+    await s.getState().runInKicad()
+    const h = s.getState().runHistory['*']
+    expect([h.last.over, h.previous?.over, h.last.sha256]).toEqual([1, 1, SHA])
+    link.on('link.map.show', { shown: false })
+    link.on('link.board_hash', { sha256: 'b'.repeat(64), ms: 1, fresh: true })
+    await press()
+    expect(s.getState().runHistory['*']?.last ?? h.last).toBe(h.last)
+  })
+
+  test('without a tree there is nothing to run', async () => {
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
+    await press()
+    expect(s.getState().kicadWhole).toBe(false)
+    s.getState().setKicadWhole(true)
+    await s.getState().runInKicad()
+    expect(calls('tree.run')).toHaveLength(0)
+    expect(link.count('link.snapshot')).toBe(0)
+  })
+})
+
+test('capacitor help is for the shown impedance run, and one is drawn as an outline on the plane map', async () => {
+  client.onPdn({ ...pdn, model: '2d' })
+  client.on('pdn.planemap', { f_hz: 1, x0_mm: 3, y0_mm: 4, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [3, 4], z_port_ohm: 1 })
+  client.on('cap.start', { job_id: 'c1' })
+  client.on('cap.result', { load: 'U1', worst_ohm: 1, target_ohm: 1, caps: [], together: null, fixes: [{ id: 'CAP-1', kind: 'move', ref: 'C1', text: '', layers: ['B.Cu'], at_mm: [4, 5],
+    vias: [{ net: 'GND', at_mm: [4, 5], diameter_mm: 0.6, drill_mm: 0.3 }], copper: [{ layer: 'B.Cu', ring_mm: [[4, 5], [5, 5], [5, 6]] }] }] })
+  await press()
+  await s.getState().runInKicad()
+  const job = s.getState().capTarget()
+  expect(job).toBeDefined()
+  await s.getState().checkCaps()
+  expect(calls('cap.start')).toEqual([{ job_id: job }])
+  await s.getState().showCap('CAP-1')
+  const m = maps().at(-1) as any
+  expect(m.outlines_mm).toHaveLength(2)
+  expect(m.zoom).toBe(true)
+  expect(s.getState().kicadMap).toMatchObject({ layer: PLANE_Z, fix: 'CAP-1' })
+  s.getState().updateRail(0, { voltage: 0.9 }); await flush()
+  expect(s.getState().capTarget()).toBeUndefined()
+})

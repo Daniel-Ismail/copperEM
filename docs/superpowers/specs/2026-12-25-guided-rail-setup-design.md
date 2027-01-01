@@ -9,7 +9,8 @@ answer suggested from the board and the reason for it.
 
 **Rules**
 
-- A load current is never suggested, shown as a default or remembered as confirmed. A rail is added only when every ticked load
+- (Changed 2027-01-01, see 2027-01-01-load-currents-jumpers-design.md: a current is suggested, but never as confirmed.)
+  A load current is never suggested, shown as a default or remembered as confirmed. A rail is added only when every ticked load
   has a current above zero; leaving a part out is an explicit act (untick).
 - Where the board does not decide (several possible sources, no voltage in the net name), the field stays empty and says why.
 - The source is never offered as a load of its own rail.
