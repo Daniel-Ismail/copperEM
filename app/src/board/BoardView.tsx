@@ -16,10 +16,11 @@ import { buildLayerMesh, netIdsFor, type LayerMesh } from './mesh'
 import { BoardRenderer, NET_HIDDEN } from './renderer'
 import { sampleGrid } from './sample'
 import {
-  boardBox, buildNetColours, buildNetState, fitInArea, fpBox, normalisedBox, regionOfSelection, selectionBox, viewArea, zoneNets, type Area,
+  boardBox, buildNetColours, buildNetState, fitClear, fitInArea, fpBox, navSpace, normalisedBox, regionOfSelection, selectionBox, viewArea, zoneNets, type Area,
 } from './view'
 import { ContextMenu } from './overlays/ContextMenu'
 import { Legend } from './overlays/Legend'
+import { FindingMark } from './overlays/FindingMark'
 import { SiLegend } from './overlays/SiLegend'
 import { Measure } from './overlays/Measure'
 import { Navigator, type NavHeat } from './overlays/Navigator'
@@ -350,14 +351,20 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (t.kind === 'fit' && !bbox) return
     store.getState().consumeZoom(zoomRequest.seq)
     switch (t.kind) {
-      case 'box': zoomToBox(t.box); break
+      case 'box': {
+        const a = live.current.area, sel = store.getState().selection.parts
+        if (!a || !bbox) break
+        const keep = (footprints ?? []).filter((f) => sel.includes(f.ref)).map(fpBox).filter((k) => inside(t.box, k.x0, k.y0) && inside(t.box, k.x1, k.y1))
+        setCam(fitClear(t.box, keep, size.w, size.h, a, live.current.limits, navSpace(bbox)))
+        break
+      }
       case 'center': centreAt(t.x, t.y, t.widthMm); break
       case 'fit': fitBoard(); break
       case 'in': zoomBy(STEP_ZOOM); break
       case 'out': zoomBy(1 / STEP_ZOOM); break
       case 'selection': zoomToBox(selectionBox(store.getState().selection, index, footprints ?? [])); break
     }
-  }, [zoomRequest, size, camera, bbox, zoomToBox, centreAt, fitBoard, zoomBy, store, index, footprints])
+  }, [zoomRequest, size, camera, bbox, setCam, zoomToBox, centreAt, fitBoard, zoomBy, store, index, footprints])
   // The status bar shows the zoom relative to this fit.
   useEffect(() => { store.getState().setFitZoom(fitZoom) }, [fitZoom, store])
   const centreOn = useCallback((x: number, y: number) => {
@@ -645,6 +652,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       <canvas ref={decorRef} data-layer="decor" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }} />
       {ready && hover && !dragging && !menu && <Crosshair sx={hover.sx} sy={hover.sy} w={size.w} h={size.h} />}
       {ready && <Probes probes={probeMarks} toScreen={toScreen} w={size.w} h={size.h} />}
+      {ready && selection.mark && <FindingMark mark={selection.mark} toScreen={toScreen} w={size.w} h={size.h} />}
       {ready && measure.length > 0 && (
         <Measure a={measure[0]} b={measure[1] ?? (tool === 'measure' && hover ? [hover.x, hover.y] : null)} toScreen={toScreen} w={size.w} h={size.h} />
       )}
