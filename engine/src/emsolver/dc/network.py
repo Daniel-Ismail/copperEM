@@ -100,6 +100,8 @@ class DcSolution:
     pad_rows: list[tuple[str, str]] = field(default_factory=list)
     column_drops: np.ndarray | None = None
     network: Network | None = None  # with `keep` given to solve_dc_once
+    # per layer: (share of the copper's current limit, copper width in m), dc.loading.copper_share; None: not computed
+    loading: list[tuple[np.ndarray, np.ndarray]] | None = None
 
     @property
     def via_current_max(self) -> float:

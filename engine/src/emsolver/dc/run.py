@@ -11,6 +11,7 @@ from ..geometry import net_copper
 from ..model import Board
 from ..notes import CAUTION, UNVALIDATED, Note
 from .local import GAP_CURRENT, LocalCheck, local_check
+from .loading import copper_share
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
 CONVERGENCE_TOL = 0.02
@@ -131,6 +132,7 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     for w in sol.warnings:
         if w not in warnings:
             warnings.append(w)
+    sol = replace(sol, loading=copper_share(board, sol, net_cu))
     # Drop is proportional to 1/sigma*t for current-driven loads, so the copper thickness band
     # (+/-10 %) is exact without re-solving.
     d = sol.max_drop

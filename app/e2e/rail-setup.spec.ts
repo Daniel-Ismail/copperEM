@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { copyFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { DEMO, noPageScroll, openDemo, settle } from './helpers'
+import { DEMO, noPageScroll, openDemo, pagePoint, settle } from './helpers'
 
 // A first run without a project: the board only, then the guided window, then a real solve on the rail it made.
 async function openBoardOnly(page: Page, file: string) {
@@ -26,10 +26,16 @@ test('a board without a project: the guided setup makes a rail that solves', asy
   await expect(dialog.getByLabel('Rail voltage')).toHaveValue('0.85')
   await expect(dialog.getByLabel('Power source')).toHaveValue('U3')
   await expect(dialog.getByLabel('U1 current A')).toHaveValue('')
-  await expect(dialog.getByRole('button', { name: 'Add rail' })).toBeDisabled()
+  await expect(dialog.getByLabel('U5 current A')).toHaveAttribute('placeholder', /\d/) // a suggestion, not an entry; the SoC U1 gets none
   await dialog.getByLabel('U1 current A').fill('9')
   await dialog.getByLabel('U5 current A').fill('2500m')
   await expect(dialog.getByRole('combobox', { name: 'Impedance port' })).toHaveValue('U1')
+  // the board is beside the window: filling in lights up the net and the part, and a click on a part finds its row
+  const selection = () => page.evaluate(() => { const { nets, parts } = (window as any).__emsolver.store.getState().selection; return { nets, parts } })
+  expect(await selection()).toEqual({ nets: ['+0V85_CORE'], parts: ['U5'] })
+  const at = await page.evaluate(() => (window as any).__emsolver.store.getState().project.board.footprints.find((f: any) => f.ref === 'U1').at_mm)
+  await page.mouse.click(...await pagePoint(page, at[0], at[1]))
+  await expect(dialog.getByLabel('U1 current A')).toBeFocused()
   await page.screenshot({ path: 'test-results/rail-setup/demo.png' })
   await noPageScroll(page)
   await dialog.getByRole('button', { name: 'Add +0V85_CORE' }).click()

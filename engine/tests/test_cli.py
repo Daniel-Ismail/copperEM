@@ -27,8 +27,8 @@ def test_project_errors_name_the_field(tmp_path):
     f.write_text('version = 1\nboard = "x.kicad_pcb"\n[[rail]]\nnet = "A"\n')
     with pytest.raises(ProjectError, match=r"rail 1 \(A\): missing 'voltage'"):
         load_project(f)
-    f.write_text('version = 3\nboard = "x.kicad_pcb"\n')
-    with pytest.raises(ProjectError, match="version 3"):
+    f.write_text('version = 5\nboard = "x.kicad_pcb"\n')
+    with pytest.raises(ProjectError, match="version 5"):
         load_project(f)
 
 

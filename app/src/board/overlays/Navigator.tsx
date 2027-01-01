@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { GridInfo, Ring } from '../../engine/types'
 import { screenToWorld, type Box, type Camera } from '../camera'
-import { RULER_L, type Area } from '../view'
+import { NAV_MARGIN_MM, NAV_W, navHeight, RULER_L, type Area } from '../view'
 
-const NAV_W = 156
-const MARGIN_MM = 2
+const MARGIN_MM = NAV_MARGIN_MM
 /** At most this many copper rings (the largest by area) are drawn into the thumbnail; the rest are below a pixel. */
 export const NAV_RING_CAP = 4000
 export type NavHeat = { grid: GridInfo; t: Float32Array; lut: Uint8Array; opacity: number }
@@ -63,7 +62,7 @@ export function Navigator({ box, outline, rings, colour, visible = true, heat, c
 }) {
   const nb = { x0: box.x0 - MARGIN_MM, y0: box.y0 - MARGIN_MM, x1: box.x1 + MARGIN_MM, y1: box.y1 + MARGIN_MM }
   const bw = nb.x1 - nb.x0, bh = nb.y1 - nb.y0
-  const H = Math.round(Math.min(110, Math.max(30, (NAV_W * bh) / bw)))
+  const H = navHeight(box)
   const s = Math.min(NAV_W / bw, H / bh)
   const ox = (NAV_W - bw * s) / 2, oy = (H - bh * s) / 2
   const nx = (x: number) => ox + (x - nb.x0) * s

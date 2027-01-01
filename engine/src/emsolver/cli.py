@@ -24,12 +24,17 @@ from .io.kicad import KicadFormatError, load_kicad_pcb  # noqa: E402
 from .dc.return_net import run_return  # noqa: E402
 from .findings import budget_mode, budget_passed, load_totals  # noqa: E402
 from .pipeline import run_pdn_rail, run_power_tree, run_rail  # noqa: E402
+from .io.kicad_pro import net_classes  # noqa: E402
 from .project import ProjectError, load_project  # noqa: E402
 from .report import pdn_held, render_report  # noqa: E402
 from .notes import severity_of  # noqa: E402
 from .results import save_results, validation_status  # noqa: E402
+from .si.judge import judge  # noqa: E402
+from .si.report import PS, overall, render_si_report, save_signals  # noqa: E402
+from .si.run import run_si  # noqa: E402
+from .si.spec import SiError  # noqa: E402
 
-SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
+SETUP_ERRORS = (DcSetupError, SiError, KicadFormatError, ProjectError, FileNotFoundError)
 
 
 def _fmt_mv(v: float) -> str:
@@ -49,7 +54,7 @@ def cmd_run(args) -> int:
         specs = {spec.net: spec for spec in project.rails}
         solved = {}
         if project.tree is not None:
-            res, solved = run_power_tree(board, project.tree, project.rails, project.overrides)
+            res, solved = run_power_tree(board, project.tree, project.rails, project.overrides, jumpers=project.jumpers)
             specs.update(solved)
             for c in res.converters:
                 print(f"{c.ref} ({c.out_net}): {c.v_in:.3g} V in, {c.i_in:.3g} A in, {c.i_out:.3g} A out, at full load")
@@ -62,11 +67,15 @@ def cmd_run(args) -> int:
             dc[spec.net], pdn[spec.net] = run_rail(board, spec)
             if spec.gnd_in_budget:  # the rail's own GND return is in its budget
                 ret[spec.net] = _run_return(board, spec)
+        signals = None
+        if project.si is not None:
+            signals = run_si(board, project.si, project.overrides, net_classes(project.board_path, board.nets), _steps())
     except SETUP_ERRORS as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     out = Path(args.output) if args.output else project.path.parent / "results"
-    save_results(out, project, board, dc, pdn, cls)
+    if project.rails or signals is None:
+        save_results(out, project, board, dc, pdn, cls)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for spec in project.rails:
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", spec.net)
@@ -110,6 +119,10 @@ def cmd_run(args) -> int:
             fields = {d.name: d.unconfirmed_fields for d in p.decaps}
             names = [f"{n} ({', '.join(fields[n])})" if fields.get(n) else n for n in p.unconfirmed]
             print(f"{' ' * len(net)}       unconfirmed models: {', '.join(names)}")
+    word = "PASS"
+    if signals is not None:
+        word = _signals(out, project, board, signals, now)
+        failed |= word == "FAIL"
     for w in board.warnings:
         print(f"warning [{severity_of(w)}]: {w}", file=sys.stderr)
     for net in dc:
@@ -124,7 +137,7 @@ def cmd_run(args) -> int:
             returns[f"{r.net} return ({net})"] = r.dc
             for w in r.dc.warnings:  # already worded "GND return: ..."
                 print(f"warning [{severity_of(w)}]: {net} DC: {w}", file=sys.stderr)
-    status = validation_status({**dc, **returns}, pdn, board.warnings)
+    status = validation_status({**dc, **returns}, pdn, board.warnings) if dc or signals is None else "validated"
     print(f"results: {out}", file=sys.stderr)
     print(f"time: {time.perf_counter() - t0:.1f} s", file=sys.stderr)
     if failed:
@@ -135,7 +148,42 @@ def cmd_run(args) -> int:
     if status != "validated":
         print(f"not validated ({status.removeprefix('unvalidated: ')}): not sign-off grade", file=sys.stderr)
         return 3
+    if word != "PASS":
+        print("signals not signed off: not sign-off grade", file=sys.stderr)
+        return 3
     return 0
+
+
+def _steps():
+    """Progress of a signal integrity run on stderr, one line per tenth."""
+    last = {}
+
+    def show(p: dict) -> None:
+        tenth = 10 * p["done"] // max(p["total"], 1)
+        if last.get(p["step"]) != tenth:
+            last[p["step"]] = tenth
+            print(f"signals: {p['step']} {p['done']} of {p['total']}", file=sys.stderr)
+    return show
+
+
+def _signals(out: Path, project, board, res, now: str) -> str:
+    """Judge, print and write the signal integrity results; the verdict's word."""
+    v = judge(board, res)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report-signals.html").write_text(render_si_report(board, project.path.name, res, v, now), encoding="utf-8")
+    save_signals(out / "signals.json", board, res, v)
+    for c in v.checks:
+        name = " / ".join(c.nets) if c.kind == "impedance" else c.label
+        if c.kind == "impedance":
+            got = f"{c.z_min:.1f} to {c.z_max:.1f} Ohm" if c.z_min is not None else "no value"
+        else:
+            got = "no value" if c.spread is None else f"spread {c.spread * PS:.2f} ps" if c.unit == "ps" else f"spread {c.spread * 1e3:.3f} mm"
+        why = "; ".join(c.held)
+        print(f"{name}  SI  {got}: {'NOT SIGNED OFF' if c.status == 'held' else c.status.upper()}" + (f" ({why})" if why else ""))
+    for f in v.findings:
+        if f.severity != "info":
+            print(f"signals [{f.severity}]: {f.title}", file=sys.stderr)
+    return overall(v)[0]
 
 
 def _run_return(board, spec) -> tuple:

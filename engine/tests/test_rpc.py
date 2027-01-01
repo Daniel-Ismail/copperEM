@@ -420,7 +420,7 @@ def test_report_export_writes_the_report(tmp_path):
         job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
         s.call("dc.result", job_id=job)
         r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
-    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 11}
+    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 14}  # 3 of them COPPER-CURRENT
     assert "FAIL" in out.read_text(encoding="utf-8")
 
 
@@ -579,11 +579,14 @@ def test_switch_off_keeps_todays_numbers(tmp_path):
         r = s.call("dc.result", job_id=job)
         e = s.call("report.export", board_id=bid, rail=rail, dc_job_id=job, path=str(tmp_path / "r.html"),
                    overrides=p["overrides"])
+    current = [f for f in r["findings"] if f["rule"] == "COPPER-CURRENT"]  # newer than the golden
+    assert len(current) == 3
+    r["findings"] = [f for f in r["findings"] if f not in current]
     for k in golden:
         if k.startswith("report_") or k.startswith("_"):
             continue
         assert_same_numbers(r[k], golden[k], k)
-    assert e["verdict"] == golden["report_verdict"] and e["warn_findings"] == golden["report_warn_findings"]
+    assert e["verdict"] == golden["report_verdict"] and e["warn_findings"] == golden["report_warn_findings"] + len(current)
     assert r["budget_mode"] == "rail" and r["load_total_v"] is None
 
 
@@ -1556,3 +1559,22 @@ def test_direct_sweep_without_1mhz_or_m1_refuses_effectiveness_and_touchstone(mo
         e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
         assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
     assert not list(tmp_path.iterdir())
+
+
+def test_capacitor_help_of_a_kept_impedance_run():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))["board_id"]
+        job = s.call("pdn.start", board_id=b, rail=RAIL)["job_id"]
+        x = s.call("cap.result", job_id=s.call("cap.start", job_id=job)["job_id"])
+        assert any(n["method"] == "fix.progress" for n in s.notes)
+        s.call("pdn.planemap", board_id=b, rail=RAIL, f_hz=1e7)  # the shown result is still at hand
+        assert s.call("pdn.effectiveness", job_id=job, f_hz=1e7)["effectiveness"]
+        old = s.call("pdn.start", board_id=b, rail={**RAIL, "plane_model": "cavity"})["job_id"]
+        assert "plane model" in s.call_err("cap.start", job_id=old)["message"]
+    loops = [c["loop_h"] for c in x["caps"]]
+    assert loops == sorted(loops, reverse=True)
+    assert [f["id"] for f in x["fixes"]] == [f"CAP-{k}" for k in range(1, len(x["fixes"]) + 1)]
+    f = x["fixes"][0]
+    assert f["after_ohm"] < f["before_ohm"] == x["worst_ohm"]
+    assert f["ref"] in f["text"] and len(f["copper"]) == len(f["vias"]) + (2 if f["kind"] == "move" else 0)
+    assert x["together"]["after_ohm"] < f["after_ohm"]

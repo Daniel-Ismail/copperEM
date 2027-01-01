@@ -2,8 +2,9 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
-  BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
+  CapResult, Finding, FixResult,
+  BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, JumperState, LayerGeometry, LiveProvenance, LogLine, NetClass,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning, SiProgress, TraceResult, Crosstalk, Emission, NoiseInputs,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
@@ -12,17 +13,19 @@ import {
 } from './fullwave'
 import type { Platform } from '../platform/platform'
 import { loadedRails, onTree, touchesDc } from './tree'
+import { ALL, keep, record, settingsOf, type RunHistory } from './compare'
+import { EMPTY_SI, pickPiece, progressText, targetsByNet, type SiColour, type SiPick, type SiRunState } from './si'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { kicadMapOf, kicadPlaneMapOf, mapLayers, markersOf, topVias } from '../link/kicadItems'
+import { closeUp, currentFindings, fixOutlines, isShare, kicadLayerMapOf, kicadMapOf, kicadPlaneMapOf, kicadTraceMapOf, mapId, mapLayers, mapOf, markersOf, ofTree, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
-export type Tab = 'classification' | 'board' | 'pdn' | 'view3d'
+export type Tab = 'classification' | 'board' | 'pdn' | 'si' | 'view3d'
 export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
 export interface ViewState {
@@ -50,8 +53,15 @@ export interface ProjectState {
   liveSourcePath?: string
   /** The power tree (`[tree]`): with one, the DC result of every rail on it comes from one solve with a shared ground. */
   tree?: PowerTree
+  /** The signal integrity settings (`[si]`). */
+  si?: SiSpec
+  /** Jumpers as they are on the real board, where the user said so. */
+  jumpers?: Record<string, JumperState>
 }
 /** The latest run of the power tree; each of its rails has its own DC result beside it. */
+export interface AdviceState<R> { forJob?: string; jobId?: string; busy: boolean; progress?: TreeProgress; result?: R; error?: string }
+export type FixRunState = AdviceState<FixResult>
+export type CapRunState = AdviceState<CapResult>
 export interface TreeRunState { jobId?: string; progress?: TreeProgress; result?: TreeResult; error?: string; stale: boolean; durationMs?: number }
 /** What the guided rail setup fills in; everything else keeps its default (or, for a rail of the project, its value). */
 export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>> & Pick<Rail, 'return_source'>
@@ -62,6 +72,8 @@ export interface Selection {
   nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean
   /** what was double-clicked in the 3D view (`select3d`): the right panel shows its 3D details; any other selection drops it */
   pick3d?: Pick3d | null
+  /** the finding shown on the board: its point, ringed and labelled with its id; any other selection drops it */
+  mark?: { x: number; y: number; label: string } | null
 }
 /** A 3D view selection: a via (scene name, net, board position), a decap (ref) or a copper sheet (layer, net). */
 export type Pick3d =
@@ -258,15 +270,50 @@ export interface AppState extends FullwaveActions {
   kicadPanel: boolean
   setKicadPanel(on: boolean): void
   /**
-   * The map drawn in KiCad: the layer of a voltage-drop map, or PLANE_Z for the plane impedance at `f_hz`; the top of its
-   * scale (V or ohm); and what to tell the user about it.
+   * The map drawn in KiCad (`mapId`: a voltage drop, a current limit or a ground rise on a layer), or PLANE_Z for the plane
+   * impedance at `f_hz`; the top of its scale (V, ohm, or a share of the limit); and what to tell the user about it.
    */
-  kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number }
-  /** Solves KiCad's board as it is now, keeps the rails beside the board, and draws the map on the layout. */
+  kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number; fix?: string }
+  /** The small window shows every rail of the power tree at once, not the active one. */
+  kicadWhole: boolean
+  setKicadWhole(on: boolean): void
+  /** Solves KiCad's board as it is now (the active rail, or the whole power tree), keeps the rails beside the board, and draws the map on the layout. */
   runInKicad(): Promise<void>
-  /** Draws the active rail's map of `layer` (default: the layer with the most of its copper; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
-  showKicadMap(layer?: string): Promise<void>
+  /** Draws the map `layer` (`mapId`; default: the drop on the layer with the most of the rail's copper, or of the whole tree the layer closest to a current limit; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
+  showKicadMap(layer?: string, fix?: string): Promise<void>
   clearKicadMap(note?: string): Promise<void>
+  /** The suggestions of the latest `fix.start`, and the job they are for: they count only while that is the shown result. */
+  fixRun: FixRunState
+  /** The job `suggestFixes` works on: the tree's with every rail shown, else the active rail's. Undefined without a current result. */
+  fixTarget(): string | undefined
+  suggestFixes(): Promise<void>
+  /** Capacitor help for the shown impedance result (`cap.start`), as `fixRun` is for the current limits. */
+  capRun: CapRunState
+  /** The impedance job `checkCaps` works on. Undefined without a current result of the plane model. */
+  capTarget(): string | undefined
+  checkCaps(): Promise<void>
+  /** The plane impedance around a suggested capacitor in KiCad, with its pads and vias outlined. */
+  showCap(id: string): Promise<void>
+  /** The current map of the suggestion's layer in KiCad, with its new vias and copper outlined. */
+  showFix(id: string): Promise<void>
+  /** The trace last clicked in KiCad, and whether the small window's Signal page is open: only then a click calculates it. */
+  tracePick: TracePick | null
+  traceOn: boolean
+  setTraceOn(on: boolean): void
+  traceRun: TraceRunState
+  /** Calculates the trace last clicked, on KiCad's board as it is now. A newer click replaces it. */
+  checkTrace(): Promise<void>
+  /** The calculated trace in KiCad, dark red where its reference plane is missing; `at`: a close-up of that break. */
+  showTrace(at?: number): Promise<void>
+  /** The same, dark red where neighbour `k` of the crosstalk list runs beside it. */
+  showNeighbour(k: number): Promise<void>
+  /** Per net, for this session only. */
+  noiseInputs: Record<string, NoiseInputs>
+  /** Enters values for the calculated net (undefined: takes one back) and calculates what depends on them. */
+  setNoiseInputs(patch: NoiseInputs): Promise<void>
+  /** The runs of the small window, for the comparison before and after a change. */
+  runHistory: RunHistory
+  keepRun(of: string, on: boolean): void
   dismissNotice(): void
   refreshPlugin(): Promise<void>
   removePlugin(): Promise<void>
@@ -301,12 +348,12 @@ export interface AppState extends FullwaveActions {
   railSetupOpen: boolean
   setRailSetupOpen(open: boolean): void
   /** Rail setups read from the board, for the user to check (`rails.suggest`). Rejects when the engine does. */
-  suggestRails(): Promise<RailSuggestions>
+  suggestRails(jumpers?: Record<string, JumperState>): Promise<RailSuggestions>
   /**
    * Puts rails set up in the guided window into the project and shows the first. A net that has a rail keeps that rail's
    * other settings; an empty rail (no net) is dropped. Not while a run is in progress.
    */
-  applyRails(rails: RailSetup[]): void
+  applyRails(rails: RailSetup[], jumpers?: Record<string, JumperState>): void
   /** The Power tree window. */
   treeOpen: boolean
   setTreeOpen(open: boolean): void
@@ -319,6 +366,26 @@ export interface AppState extends FullwaveActions {
   setTree(tree: PowerTree | null, sinks?: Record<string, Rail['sinks']>): void
   /** Solves the project's power tree: the DC result of every rail on it. */
   runTree(): Promise<void>
+  /** The Signal integrity setup window. */
+  siOpen: boolean
+  setSiOpen(open: boolean): void
+  siRun: SiRunState
+  siColour: SiColour
+  setSiColour(by: SiColour): void
+  siPick: SiPick | null
+  /** Shows the cross-section of `net` nearest to `at` (its longest one without a point); a net without one clears it. */
+  pickSi(net: string | null, at?: { x: number; y: number; layer?: string }): void
+  /** What the names on the board say about its signals (`si.suggest`). Rejects when the engine does. */
+  suggestSi(): Promise<SiSuggestion>
+  /** Puts the settings into the project (`null`: takes them out). Not while a run is in progress. */
+  setSi(si: SiSpec | null): void
+  runSi(): Promise<void>
+  /** Stops the signal integrity run in progress; the result before it stays. */
+  cancelSi(): Promise<void>
+  /** Accepts the broken plane at one place with a reason and judges the result again. */
+  acceptBreak(net: string, layer: string, at: [number, number], reason: string): Promise<void>
+  /** Writes the signal integrity report, with its data beside it; solves first when there is no current result. */
+  exportSiReport(): Promise<void>
   /** Removes rail `i` and its results; the last rail stays. Not while a run is in progress. */
   removeRail(i: number): void
   classify(): Promise<void>
@@ -345,13 +412,13 @@ export interface AppState extends FullwaveActions {
   runAll(): Promise<void>
   /**
    * Solve live board: snapshot KiCad's open board through the link, open the snapshot as a live board and run all for the
-   * active rail. Any failure logs one error line and leaves the open board and its results as they were.
+   * active rail (or the power tree; `board`: solve nothing). Any failure logs one error line and leaves the open board and its results as they were.
    */
-  solveLive(): Promise<void>
+  solveLive(what?: 'rail' | 'tree' | 'board'): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
-  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'compare' | 'live'
+  running: null | 'dc' | 'pdn' | 'si' | 'all' | 'report' | 'reload' | 'compare' | 'live'
   /** The step executing inside `running`: the DC solve, the PDN sweep, writing the report or the switches' comparison. */
-  phase: null | 'dc' | 'pdn' | 'report' | 'compare'
+  phase: null | 'dc' | 'pdn' | 'si' | 'report' | 'compare'
   /**
    * Ask the engine for its version: ready with the version. Without an answer in 60 s (a one-file engine unpacks itself
    * on a cold start) the engine is marked stopped and the wait ends; a late answer still makes it ready (I12).
@@ -372,7 +439,7 @@ export interface AppState extends FullwaveActions {
   setTool(t: Tool): void
   setCursor(c: Cursor | null): void
   setHint(h: string): void
-  select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean }): void
+  select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean; /** with a net or a pour: the part that was clicked with it */ part?: string }): void
   selectBus(name: string, opts?: { add?: boolean }): void
   setIsolate(on: boolean): void
   clearSelection(): void
@@ -418,6 +485,27 @@ export interface AppState extends FullwaveActions {
   logLine(level: LogLine['level'], text: string): void
 }
 
+/** A net clicked in KiCad; `item`: the uuid of the one track or arc clicked, '' for a via or several items. */
+export interface TracePick { net: string; item: string }
+export interface TraceRunState {
+  busy: boolean; pick?: TracePick; progress?: SiProgress; result?: TraceResult; error?: string
+  /** what the result belongs to */
+  forGeometry?: AppState['geometry']; forSi?: SiSpec; forOverrides?: Record<string, NetClass>
+  live?: LiveProvenance; stale?: boolean
+  /** the engine's job of the result, and what was asked of it afterwards */
+  jobId?: string
+  crosstalk?: { busy: boolean; result?: Crosstalk; error?: string }
+  emission?: { busy: boolean; result?: Emission; error?: string }
+}
+/** The board, the signal settings or the net classes changed since the trace was calculated. */
+export const traceStale = (s: Pick<AppState, 'traceRun' | 'geometry' | 'project'>): boolean => {
+  const t = s.traceRun
+  return !!t.result && (!!t.live?.stale || t.forGeometry !== s.geometry || t.forSi !== s.project?.si || t.forOverrides !== s.project?.overrides)
+}
+/** `kicadMap.layer` for the clicked trace (no copper layer has this name). */
+export const TRACE_MAP = '|trace|'
+const BREAK_MM = 2 // half the side of a break's close-up
+
 export type AppStore = StoreApi<AppState>
 
 /** The board caption: `LIVE` marks a board read from KiCad's open board (a snapshot of it). */
@@ -434,9 +522,12 @@ export function stepIsDefault(r: Rail): boolean {
   return r.load_step_a === undefined || Math.abs(r.load_step_a - half) <= 1e-9 * half
 }
 
+const jumpersOf = (p: { jumpers?: Record<string, JumperState> }) => (p.jumpers && Object.keys(p.jumpers).length ? { jumpers: p.jumpers } : {})
+
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
+const SI_CANCELLED = 1009
 const VERSION_TIMEOUT_MS = 60_000
 const LOG_MAX = 2000
 const HASH_POLL_MS = 2000
@@ -558,6 +649,18 @@ function worstLoad(v: Record<string, number>): { load: string; v: number } | nul
   return w
 }
 
+/** The DC result of one rail of the latest tree run: what it was solved on, and whether that is still so, holds for the whole run. */
+export function treeDc(s: Pick<AppState, 'treeRun' | 'dc' | 'railResults' | 'activeRail'>): DcState | undefined {
+  const jobs = new Set(Object.values(s.treeRun.result?.dc_job_ids ?? {}))
+  return [s.dc, ...s.railResults.map((e, i) => (i === s.activeRail ? undefined : e?.dc))].find((d) => d?.jobId !== undefined && d.result && jobs.has(d.jobId))
+}
+/** Every rail's findings of the latest tree run, with those of the nets that are no rail. */
+export function treeFindings(s: Pick<AppState, 'treeRun' | 'dc' | 'railResults' | 'activeRail'>): Finding[] {
+  const jobs = new Set(Object.values(s.treeRun.result?.dc_job_ids ?? {}))
+  const rails = [s.dc, ...s.railResults.map((e, i) => (i === s.activeRail ? undefined : e?.dc))]
+  return [...rails.flatMap((d) => (d?.jobId !== undefined && jobs.has(d.jobId) ? d.result?.findings ?? [] : [])), ...(s.treeRun.result?.findings ?? [])]
+}
+
 /** `kicadMap.layer` for the plane impedance map (no copper layer has this name). */
 export const PLANE_Z = '|Z|'
 const MAP_REST_MS = 500
@@ -567,6 +670,7 @@ export function worstF(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number {
   r.f.forEach((f, i) => { if (f <= r.f_max && r.z[i] > r.z[k]) k = i })
   return r.f[k]
 }
+const TRACE_STALE = 'The board or the settings changed, so the drawing was removed. Calculate the trace again.'
 const MAP_STALE = 'The board or the rail changed since the last run, so the map was removed. Run again.'
 
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
@@ -677,7 +781,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     /** Every rail's results stale (a board change: none was solved on this copper). */
     const allStale = (s: AppState) => (compareGen++, {
       dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), railResults: s.railResults.map(staleOf), staleBanner: true,
-      view3d: { ...s.view3d, stale: true }, switchCompare: {}, treeRun: { ...s.treeRun, stale: true },
+      view3d: { ...s.view3d, stale: true }, switchCompare: {}, treeRun: { ...s.treeRun, stale: true }, siRun: { ...s.siRun, stale: true },
     })
     /** `f` applied to the DC state of every rail with a net in `nets`. */
     const mapDc = (s: AppState, nets: (net: string) => boolean, f: (dc: DcState, r: Rail) => DcState) => {
@@ -700,10 +804,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         return { ...m, ...scene, treeRun: { ...s.treeRun, stale: true }, ...(shown ? { staleBanner: true, staleReason: 'edit' as const } : {}) }
       })
     }
+    const staleSi = () => set(s => (s.siRun.result ? { siRun: { ...s.siRun, stale: true } } : {}))
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
     /** `a` (every result stale) with the live provenance of every result stale too: none of them was solved on the board now open. */
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
-      ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
+      ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), siRun: liveStale(a.siRun), traceRun: liveStale(s.traceRun), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
     })
     const fw = createFullwaveActions({
       get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c), askOpenEms: () => platform.openFileDialog('openems'),
@@ -748,13 +853,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null, staleBanner: false, staleReason: 'edit',
-        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false,
+        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false, siRun: { stale: false }, siOpen: false, siPick: null, traceRun: { busy: false }, tracePick: null,
       })
     }
 
     interface Opened {
       board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
-      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree
+      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree; si?: SiSpec; jumpers?: Record<string, JumperState>
     }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
@@ -770,7 +875,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const replaced = get().project?.board.board_id
         resetForOpen()
         set(s => ({
-          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}) },
+          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}), ...(o.si ? { si: o.si } : {}), ...(o.jumpers ? { jumpers: o.jumpers } : {}) },
           geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
           switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
           planeModelDefaulted: o.path === undefined || o.view3d?.plane_note_shown === true ? [] : [...(o.planeModelDefaulted ?? [])],
@@ -929,7 +1034,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           log('info', `Power tree step ${pr.step}/${pr.steps} · ${pr.text}`)
         })
         const { job_id } = await call(() => c.call('tree.run', {
-          board_id: p.board.board_id, tree, rails: loadedRails(p.rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+          board_id: p.board.board_id, tree, rails: loadedRails(p.rails), overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(p),
         }))
         if (my !== epoch) return false
         set(s => ({ treeRun: { ...s.treeRun, jobId: job_id } }))
@@ -964,6 +1069,49 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (my === epoch) {
           const error = runFailed(c, 'Power tree run', e)
           set(s => ({ treeRun: { stale: s.treeRun.stale, error }, ...mapDc(s, nets, dc => ({ stale: dc.stale, error })) }))
+        }
+        return false
+      } finally {
+        off?.()
+        if (my === epoch) set({ phase: null })
+      }
+    }
+
+    /** Solves and judges the project's signals. True with a new result. */
+    const runSiInner = async (): Promise<boolean> => {
+      const p = get().project, si = p?.si, my = epoch, c = client, before = get().siRun.jobId
+      if (!p || !si) return false
+      set(s => ({ phase: 'si', siRun: { ...s.siRun, jobId: undefined, progress: undefined, error: undefined } }))
+      log('info', 'Signal integrity run started')
+      const t0 = performance.now()
+      let off: (() => void) | undefined, step = ''
+      try {
+        off = c.onNotify('si.progress', pr => {
+          const id = get().siRun.jobId
+          if (my !== epoch || (id !== undefined && pr.job_id !== id)) return
+          set(s => ({ siRun: { ...s.siRun, progress: pr } }))
+          if (pr.step !== step) { step = pr.step; log('info', `Signal integrity: ${progressText(pr)}`) }
+        })
+        const { job_id } = await call(() => c.call('si.run', { board_id: p.board.board_id, si, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+        if (my !== epoch) return false
+        set(s => ({ siRun: { ...s.siRun, jobId: job_id } }))
+        const result = await call(() => c.call('si.result', { job_id }))
+        if (my !== epoch) return false
+        const durationMs = Math.round(performance.now() - t0), now = get().project!
+        set(s => ({
+          siRun: { jobId: job_id, result, durationMs, forGeometry: s.geometry, forSpec: si, stale: now.si !== si || now.overrides !== p.overrides, live: liveOf(p) },
+          siPick: s.siPick ? pickPiece(result, s.siPick.net) : null,
+        }))
+        const n = (st: string) => result.checks.filter(x => x.status === st).length
+        log('info', `Signal integrity solved in ${durationMs} ms · ${result.checks.length} checks: ${n('pass') + n('warn')} pass, ${n('fail')} fail, ${n('held')} not signed off`)
+        logWarnings('Signal integrity', result.warnings)
+        return true
+      } catch (e) {
+        if (my === epoch) {
+          const cancelled = e instanceof EngineError && e.code === SI_CANCELLED
+          if (cancelled) log('info', 'Signal integrity run cancelled')
+          const error = cancelled ? undefined : runFailed(c, 'Signal integrity run', e)
+          set(s => ({ siRun: { ...s.siRun, jobId: before, progress: undefined, error } }))
         }
         return false
       } finally {
@@ -1086,7 +1234,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     republishLink = publishLink
     const setRaw = (r: RawLink) => { raw = r; publishLink() }
     // ---- live boards: staleness by hash polling and by link state ---------------------------------------------------------
-    const allResults = (s: AppState) => [s.dc, s.pdn, ...s.railResults.flatMap(e => (e ? [e.dc, e.pdn] : []))]
+    const allResults = (s: AppState): { live?: LiveProvenance; stale?: boolean }[] => [s.dc, s.pdn, s.traceRun, ...s.railResults.flatMap(e => (e ? [e.dc, e.pdn] : []))]
     const unstaleLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale ? [x.live] : []))
     /** The live results worth polling for: not stale for any reason (an edit or the board file makes them STALE, which is final too). */
     const currentLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale && !x.stale ? [x.live] : []))
@@ -1094,7 +1242,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const markLiveStale = () => {
       liveStaleFlag = true
       if (unstaleLive(get()).length === 0) return
-      set(s => ({ dc: liveStale(s.dc), pdn: liveStale(s.pdn), railResults: s.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }) }))
+      set(s => ({ dc: liveStale(s.dc), pdn: liveStale(s.pdn), traceRun: liveStale(s.traceRun), railResults: s.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }) }))
     }
     const hashTick = () => {
       const c = linkClient
@@ -1113,7 +1261,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     }
     liveHook = (s, prev) => {
       if (s.link.state !== prev.link.state && s.link.state !== 'linked') markLiveStale()
-      if (s.link !== prev.link || s.dc !== prev.dc || s.pdn !== prev.pdn || s.railResults !== prev.railResults) syncHash()
+      if (s.link !== prev.link || s.dc !== prev.dc || s.pdn !== prev.pdn || s.railResults !== prev.railResults || s.traceRun !== prev.traceRun) syncHash()
     }
 
     // ---- cross-probe: app selection -> KiCad (debounced), KiCad selection -> app --------------------------------------
@@ -1153,7 +1301,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       cpTimer = setTimeout(cpSend, CROSSPROBE_DEBOUNCE_MS)
     }
     const onKicadSelection = (c: LinkClient, n: LinkSelectionNote) => {
-      if (linkClient !== c || !cpActive() || !n.items.length) return
+      if (linkClient !== c || !n.items.length) return
+      const traces = n.items.filter(i => i.net && (i.kind === 'track' || i.kind === 'arc' || i.kind === 'via'))
+      const own = cpLastReq?.size === n.items.length && n.items.every(i => cpLastReq!.has(i.uuid)) // selected by the app
+      if (traces.length && !own) {
+        const pick = { net: traces[0].net!, item: traces.length === 1 && traces[0].kind !== 'via' ? traces[0].uuid : '' }
+        if (!same(get().tracePick, pick) || traceStale(get()) || get().traceRun.error) {
+          set({ tracePick: pick })
+          if (get().traceOn) void get().checkTrace()
+        }
+      }
+      if (!cpActive()) return
       const sel = fromKicad(n.items, cpIndex())
       if (emptySelection(sel)) return // nothing the app knows
       if (cpLastSent && sameSelection(sel, cpLastSent)) return // KiCad showing what the app sent
@@ -1177,6 +1335,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       try {
         const { classes } = await c.netclasses()
         if (current() && Object.keys(classes).length > 0) {
+          if (!same(kicadClasses.get(boardId) ?? {}, classes)) staleSi()
           kicadClasses.set(boardId, classes)
           const seq = ++classifySeq
           set({ classifying: true })
@@ -1211,6 +1370,80 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
     // ---- actions on KiCad: each only from a user's button or menu item ------------------------------------------------
     const kicadReady = (): LinkClient | null => (get().link.state === 'linked' ? linkClient : null)
+    /** Works out suggestions for the job `forJob` (`fix.*` or `cap.*`) into `slot`. They are dropped when another job is asked for. */
+    let traceSeq = 0 // the newest trace asked for: an older one's answer is dropped
+    /** Asks the trace's job for its crosstalk or its emission; the newest question of each kind counts. */
+    const noiseSeq = { crosstalk: 0, emission: 0 }
+    const noise = async (kind: 'crosstalk' | 'emission') => {
+      const c = client, { result, jobId } = get().traceRun, seq = ++noiseSeq[kind]
+      if (!result || !jobId) return
+      const mine = () => get().traceRun.result === result && noiseSeq[kind] === seq
+      const put = (x: TraceRunState['crosstalk'] & TraceRunState['emission']) => { if (mine()) set(s => ({ traceRun: { ...s.traceRun, [kind]: x } })) }
+      const v = get().noiseInputs[result.net] ?? {}
+      put({ busy: true, result: get().traceRun[kind]?.result as never })
+      if (kind === 'crosstalk') set(s => ({ traceRun: { ...s.traceRun, progress: undefined } }))
+      // a drawing of a neighbour belongs to the list it was picked from: another rise time can sort it differently
+      if (kind === 'crosstalk' && get().kicadMap.layer === TRACE_MAP && get().kicadMap.fix?.startsWith('beside ')) void get().clearKicadMap()
+      const off = kind === 'crosstalk' ? c.onNotify('si.progress', pr => { if (mine() && pr.job_id === jobId) set(s => ({ traceRun: { ...s.traceRun, progress: pr } })) }) : undefined
+      try {
+        const got = await call<Crosstalk | Emission>(() => kind === 'crosstalk'
+          ? c.call('si.crosstalk', { job_id: jobId, ...(v.neighbour_rise_ps ? { rise_ps: v.neighbour_rise_ps } : {}) })
+          : c.call('si.emission', { job_id: jobId, ...(v.swing_v ? { swing_v: v.swing_v } : {}), ...(v.rise_ps ? { rise_ps: v.rise_ps } : {}), ...(v.freq_mhz ? { freq_mhz: v.freq_mhz } : {}) }))
+        put({ busy: false, result: got as never })
+      } catch (e) { put({ busy: false, error: msg(e) }) } finally { off?.() }
+    }
+    const drawTrace = async (at?: number, beside?: number): Promise<void> => {
+      const c = kicadReady(), st = get(), run = st.traceRun, r = run.result
+      if (!c || !r || !run.live || traceStale(st)) return
+      const mark = beside === undefined ? undefined : run.crosstalk?.result?.neighbours[beside]
+      if (beside !== undefined && !mark) return
+      const seq = ++mapSeq, fix = at !== undefined ? `break ${at}` : mark ? `beside ${mark.nets.join(' ')}` : undefined
+      try {
+        const whole = kicadTraceMapOf(r, run.live.sha256, mark), near = whole && at !== undefined ? closeUp(whole, r.breaks[at].at_mm, BREAK_MM) : whole
+        if (!near) return
+        const { shown } = await c.showMap({ ...near, ...(at === undefined ? {} : { rings_mm: [] }), zoom: true }) // close up a ring would cover the trace
+        if (seq !== mapSeq) return
+        if (!shown) { markLiveStale(); await get().clearKicadMap(TRACE_STALE); return }
+        set({ kicadMap: { layer: TRACE_MAP, note: null, top: 1, ...(fix ? { fix } : {}) } })
+        if (get().traceRun.result !== r || traceStale(get())) await get().clearKicadMap(TRACE_STALE)
+      } catch (e) {
+        log('error', `The trace was not drawn in KiCad: ${msg(e)}`)
+        if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The trace was not drawn in KiCad: ${msg(e)}` } }))
+      }
+    }
+    let reading: Promise<boolean> | null = null
+    /** KiCad's board as it is now is the open one, read again only when it changed. False when it could not be read. */
+    const freshBoard = (): Promise<boolean> => (reading ??= (async () => {
+      const c = linkClient, current = () => { const p = get().project; return p?.board.live ? p.board.sha256 : undefined }
+      if (!c || get().link.state !== 'linked') return false
+      if (current() && !liveStaleFlag && (await c.boardHash()).sha256 === current()) return true
+      const before = get().project?.board
+      await get().solveLive('board')
+      return !!current() && !liveStaleFlag && get().project!.board !== before
+    })().finally(() => { reading = null }))
+    const advise = async (slot: 'fixRun' | 'capRun', kind: 'fix' | 'cap', forJob: string | undefined, failed: string) => {
+      const my = epoch, c = client, put = (v: AdviceState<unknown>) => set({ [slot]: v } as Partial<AppState>)
+      if (!forJob || get().fixRun.busy || get().capRun.busy || get().running) return
+      put({ forJob, busy: true })
+      const mine = () => my === epoch && get()[slot].forJob === forJob
+      let off: (() => void) | undefined
+      try {
+        off = c.onNotify('fix.progress', pr => {
+          const id = get()[slot].jobId
+          if (mine() && (id === undefined || id === pr.job_id)) put({ ...get()[slot], progress: pr })
+        })
+        const { job_id } = await call(() => c.call(`${kind}.start`, { job_id: forJob }))
+        if (mine()) put({ ...get()[slot], jobId: job_id })
+        const result = await call(() => c.call(`${kind}.result`, { job_id }))
+        if (mine()) put({ forJob, jobId: job_id, busy: false, result })
+      } catch (e) {
+        log('error', `${failed}: ${msg(e)}`)
+        if (mine()) put({ forJob, busy: false, error: msg(e) })
+      } finally {
+        off?.()
+        if (get()[slot].busy && !mine()) put({ busy: false })
+      }
+    }
     const selectIn = async (uuids: string[]) => {
       const c = kicadReady()
       if (!c || uuids.length === 0) return
@@ -1243,16 +1476,31 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       try { info = await readProject(path) } catch (e) { log('info', `No rails kept for this board yet (${msg(e)})`) }
       if (info && samePath(info.board_path, board)) await get().openProject(path)
       else await get().openBoard(board)
+      set(s => ({ kicadWhole: !!s.project?.tree, runHistory: {}, fixRun: { busy: false }, capRun: { busy: false } })) // rails that share a ground are shown together
     }
     const readProject = (path: string) => call(() => client.call('project.open', { path }))
+    /** After a run in the small window: its result, for the comparison with the next one. */
+    const remember = (of: string | undefined) => {
+      const s = get(), d = of === ALL ? treeDc(s) : s.dc, p = s.project
+      if (!of || !p || !d?.result || !d.live || d.stale || d.live.stale || d.forGeometry !== s.geometry) return
+      const r = d.result, z = s.pdn.stale || s.pdn.forGeometry !== s.geometry ? undefined : s.pdn.result
+      const loads = of === ALL
+        ? Object.entries(s.treeRun.result!.rails).flatMap(([net, x]) => x.loads.map(l => ({ net, ref: l.ref, total_v: l.total_v, budget_v: x.budget_v })))
+        : Object.entries(r.load_total_v ?? r.load_drops).map(([ref, total_v]) => ({ net: of, ref, total_v, budget_v: r.budget_v }))
+      const peak = z && of !== ALL ? z.z[z.f.indexOf(worstF(z))] : undefined
+      set({ runHistory: record(s.runHistory, {
+        of, at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), sha256: d.live.sha256, settings: settingsOf(p.tree, p.rails, of), loads,
+        over: currentFindings(of === ALL ? treeFindings(s) : r.findings).length, ...(peak !== undefined ? { peak_ohm: peak } : {}),
+      }) })
+    }
     /** After a run in the small window: the rails go beside the board. A file already there is never overwritten unseen. */
     const keepRailsBesideBoard = async () => {
       const p = get().project
       if (!p?.dirty || !p.rails.some(r => r.net) || !p.liveSourcePath) return
       if (p.path) { await get().saveProject().catch(() => { /* logged; still unsaved */ }); return }
       try {
-        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), create: true }))
-        set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
+        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}), ...jumpersOf(p), create: true }))
+        set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides && s.project.si === p.si ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
       } catch (e) { log('warn', `The rails were not kept beside the board: ${msg(e)}`) }
     }
 
@@ -1357,7 +1605,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree, si: info.si, jumpers: info.jumpers }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
@@ -1380,7 +1628,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         try {
           const view3d = view3dToWire(get().view3d)
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}),
+            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}), ...jumpersOf(p),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
@@ -1441,14 +1689,18 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       railSetupOpen: false,
       setRailSetupOpen: open => set({ railSetupOpen: open }),
 
-      async suggestRails() {
+      async suggestRails(jumpers) {
         const p = get().project
         if (!p) return { rails: [], skipped: [] }
-        return call(() => client.call('rails.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+        return call(() => client.call('rails.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(jumpers ? { jumpers } : p) }))
       },
 
-      applyRails(list) {
+      applyRails(list, jumpers) {
         if (get().running || !get().project || !list.length) return
+        if (jumpers && !same(jumpers, get().project!.jumpers ?? {})) {
+          mutate(q => ({ ...q, jumpers }))
+          staleTree(get().project!.tree) // what hangs on the tree follows the jumpers
+        }
         for (const r of list) {
           const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
           if (i < 0) {
@@ -1475,7 +1727,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const p = get().project
         if (!p) return { tree: null, supplies: [], reasons: {}, questions: [], alternatives: [] }
         return call(() => client.call('tree.detect', {
-          board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...(supplyRef ? { supply_ref: supplyRef } : {}),
+          board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(p), ...(supplyRef ? { supply_ref: supplyRef } : {}),
         }))
       },
 
@@ -1483,7 +1735,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const p = get().project
         if (!p) return { error: null, missing: [], idle: [], open: [], fingerprints: {}, changed: [] }
         return call(() => client.call('tree.check', {
-          board_id: p.board.board_id, tree, rails: loadedRails(rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+          board_id: p.board.board_id, tree, rails: loadedRails(rails), overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(p),
         }))
       },
 
@@ -1499,6 +1751,73 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
 
       runTree: () => exclusive('dc', async () => { await runTreeInner() }),
+
+      siOpen: false,
+      setSiOpen: open => set({ siOpen: open }),
+      siRun: { stale: false },
+      siColour: 'target',
+      setSiColour: by => set({ siColour: by }),
+      siPick: null,
+      pickSi(net, at) {
+        const r = get().siRun.result
+        set({ siPick: net !== null && r ? pickPiece(r, net, at) : null })
+      },
+
+      async suggestSi() {
+        const p = get().project
+        if (!p) return { targets: [], groups: [], series: [], pairs: [], signals: [], references: [], netclasses: {} }
+        return call(() => client.call('si.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+      },
+
+      setSi(si) {
+        const p = get().project
+        if (get().running || !p || same(si ?? null, p.si ?? null)) return
+        mutate(({ si: _, ...q }) => (si ? { ...q, si } : q))
+        if (si) staleSi()
+        else set({ siRun: { stale: false }, siPick: null })
+      },
+
+      runSi: () => exclusive('si', async () => { await runSiInner() }),
+
+      async cancelSi() {
+        const id = get().siRun.jobId, c = client
+        if (get().phase !== 'si' || !id) return
+        try { await call(() => c.call('si.cancel', { job_id: id })) } catch (e) { log('warn', `cancel failed: ${msg(e)}`) }
+      },
+
+      async acceptBreak(net, layer, at, reason) {
+        const st = get(), si = st.project?.si ?? EMPTY_SI, current = !st.siRun.stale
+        if (st.running || !reason.trim()) return
+        const near = (x: number, y: number) => Math.hypot(x - at[0], y - at[1]) < 0.01
+        const found = st.siRun.result?.paths.flatMap((p) => p.breaks).find((b) => b.net === net && b.layer === layer && near(...b.at_mm))
+        if (!found) return
+        // one accepted before at this place, for a shorter break, is replaced
+        const others = si.accepted.filter((a) => !(a.net === net && a.layer === layer && Math.hypot(a.x_mm - at[0], a.y_mm - at[1]) <= 0.5))
+        st.setSi({ ...si, accepted: [...others, { net, layer, x_mm: at[0], y_mm: at[1], length_mm: found.length_mm, reason: reason.trim() }] })
+        // the engine keeps the calculation: only the verdict is made again. A stale result needs a whole run, which is the user's to start
+        if (current) await get().runSi()
+      },
+
+      exportSiReport: () => exclusive('report', async () => {
+        const c = client
+        if (!get().project?.si) return
+        const path = await platform.saveFileDialog('report-html')
+        if (!path) return
+        const solved = () => { const r = get().siRun; return !!r.result && !!r.jobId && !r.stale }
+        for (let attempt = 0; ; attempt++) {
+          if (!solved() && !await runSiInner()) return
+          set({ phase: 'report' })
+          try {
+            const out = await call(() => c.call('si.report', { job_id: get().siRun.jobId!, path, data: true }))
+            log('info', `Signal integrity report written: ${out.path} · ${out.verdict}${out.data ? ` · data: ${out.data}` : ''}`)
+            return
+          } catch (e) {
+            if (e instanceof EngineError && e.code === DC_EVICTED && attempt === 0) { set(s => ({ siRun: { ...s.siRun, jobId: undefined } })); continue }
+            log('error', `report failed: ${msg(e)}`)
+            return
+          } finally { set({ phase: null }) }
+        }
+      }),
 
       removeRail(i) {
         const st = get(), p = st.project
@@ -1532,6 +1851,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async overrideClasses(map) {
         if (Object.keys(map).length === 0) return
         mutate(p => ({ ...p, overrides: { ...p.overrides, ...map } }))
+        staleSi() // a class decides which nets are planes
         const p = get().project, my = epoch
         if (!p) return
         const seq = ++classifySeq
@@ -1610,7 +1930,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       setFitZoom: fitZoom => set({ fitZoom }),
       requestZoom: target => set(s => ({
         zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target },
-        ...(target.kind === 'box' || target.kind === 'selection' || target.kind === 'center' ? { tab: 'board' as const } : {}),
+        ...(target.kind === 'box' || target.kind === 'selection' || target.kind === 'center' ? { tab: get().tab === 'si' ? 'si' as const : 'board' as const } : {}),
       })),
       consumeZoom: seq => set(s => (s.zoomRequest?.seq === seq ? { zoomRequest: null } : {})),
       setTool: tool => set({ tool }),
@@ -1621,7 +1941,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : kind === 'zone' ? 'zones' : 'vias'
         set(s => opts?.add
           ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id), pick3d: null } }
-          : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id] } })
+          : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id], ...(opts?.part ? { parts: [opts.part] } : {}) } })
       },
       selectBus(name, opts) {
         const bus = get().buses.find(b => b.name === name)
@@ -1971,35 +2291,126 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       kicadPanel: false,
       setKicadPanel: on => set({ kicadPanel: on }),
+      kicadWhole: false,
+      setKicadWhole(on) {
+        if (get().kicadWhole === on) return
+        set({ kicadWhole: on })
+        if (get().kicadMap.layer !== null) void get().clearKicadMap() // it belongs to what was shown before
+      },
       kicadMap: { layer: null, note: null },
       async runInKicad() {
         if (get().running || !linkClient) return
+        const whole = get().kicadWhole
+        if (whole && !get().project?.tree) return
         await get().clearKicadMap()
-        await get().solveLive()
+        await get().solveLive(whole ? 'tree' : 'rail')
+        remember(whole ? ALL : rail()?.net)
         await keepRailsBesideBoard()
         await get().showKicadMap()
       },
-      async showKicadMap(layer) {
-        const c = kicadReady(), { dc, pdn, geometry, project: p } = get()
-        const r = dc.result, z = layer === PLANE_Z, x = z ? pdn : dc
-        if (!c || !p || !x.result || !x.live || x.forGeometry !== geometry) return
-        if (x.stale || x.live.stale) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
-        const l = layer ?? mapLayers(r!)[0]
+      runHistory: {},
+      keepRun: (of, on) => set(s => ({ runHistory: keep(s.runHistory, of, on) })),
+      fixRun: { busy: false },
+      fixTarget() {
+        const s = get(), whole = s.kicadWhole, d = whole ? treeDc(s) : s.dc
+        if (!d?.result || d.stale || d.live?.stale || d.forGeometry !== s.geometry || (whole && s.treeRun.stale) || (!whole && d.result.tree)) return undefined
+        return whole ? s.treeRun.jobId : d.jobId
+      },
+      suggestFixes: () => advise('fixRun', 'fix', get().fixTarget(), 'The fixes were not worked out'),
+      capRun: { busy: false },
+      capTarget() {
+        const { kicadWhole, pdn: z, geometry } = get()
+        if (kicadWhole || !z.result || pdnModel(z.result) !== '2d' || z.stale || z.live?.stale || z.forGeometry !== geometry) return undefined
+        return z.jobId
+      },
+      checkCaps: () => advise('capRun', 'cap', get().capTarget(), 'The capacitors were not checked'),
+      async showCap(id) {
+        const s = get()
+        if (s.capRun.forJob === s.capTarget() && s.capRun.result?.fixes.some(x => x.id === id)) await s.showKicadMap(PLANE_Z, id)
+      },
+      async showFix(id) {
+        const s = get(), f = s.fixRun.result?.fixes.find(x => x.id === id)
+        if (!f || s.fixRun.forJob !== s.fixTarget()) return
+        await s.showKicadMap(mapId(s.kicadWhole ? 'tree' : f.net === rail()?.net ? 'current' : 'return', f.layers[0]), id)
+      },
+      tracePick: null,
+      traceOn: false,
+      setTraceOn(on) {
+        if (get().traceOn === on) return
+        set({ traceOn: on })
+        const { tracePick, traceRun } = get()
+        if (on && tracePick && !same(traceRun.pick, tracePick)) void get().checkTrace()
+      },
+      traceRun: { busy: false },
+      async checkTrace() {
+        const pick = get().tracePick ?? get().traceRun.pick, seq = ++traceSeq, last = () => seq === traceSeq
+        if (!pick) return
+        if (get().kicadMap.layer === TRACE_MAP) await get().clearKicadMap() // it belongs to the trace before
+        if (!last()) return
+        if (get().running && !reading) { set({ traceRun: { busy: false, pick, error: 'A run is in progress. Calculate this trace when it is done.' } }); return }
+        set({ traceRun: { busy: true, pick } })
+        let off: (() => void) | undefined
+        try {
+          if (!await freshBoard()) throw new Error('KiCad\u2019s board could not be read')
+          const p = get().project, my = epoch, c = client, mine = () => last() && my === epoch
+          if (!last() || !p) return
+          let id: string | undefined
+          off = c.onNotify('si.progress', pr => { if (mine() && pr.job_id === id) set(s => ({ traceRun: { ...s.traceRun, progress: pr } })) })
+          const live = liveOf(p), geometry = get().geometry
+          id = (await call(() => c.call('si.trace', { board_id: p.board.board_id, ...pick, ...(p.si ? { si: p.si } : {}), overrides: p.overrides, ...ncArg(p.board.board_id) }))).job_id
+          const result = await call(() => c.call('si.trace_result', { job_id: id! }))
+          if (!mine()) return
+          // the board can have changed in KiCad while it was calculated
+          const now = live && (liveStaleFlag || get().link.state !== 'linked') ? { ...live, stale: true } : live
+          set({ traceRun: { busy: false, pick, result, live: now, forGeometry: geometry, forSi: p.si, forOverrides: p.overrides, jobId: id } })
+          void noise('crosstalk'); void noise('emission')
+        } catch (e) {
+          if (last()) set({ traceRun: { busy: false, pick, error: msg(e) } })
+        } finally {
+          off?.()
+          if (last() && get().traceRun.busy) set({ traceRun: { busy: false, pick, error: 'The board was opened again meanwhile. Calculate the trace again.' } })
+        }
+      },
+      noiseInputs: {},
+      async setNoiseInputs(patch) {
+        const net = get().traceRun.result?.net
+        if (!net) return
+        set(s => ({ noiseInputs: { ...s.noiseInputs, [net]: { ...s.noiseInputs[net], ...patch } } }))
+        await Promise.all([
+          ...('neighbour_rise_ps' in patch ? [noise('crosstalk')] : []),
+          ...('swing_v' in patch || 'rise_ps' in patch || 'freq_mhz' in patch ? [noise('emission')] : []),
+        ])
+      },
+      showTrace: (at) => drawTrace(at),
+      showNeighbour: (k) => drawTrace(undefined, k),
+      async showKicadMap(layer, fix) {
+        const c = kicadReady(), st = get(), { dc, pdn, geometry, project: p, treeRun } = st
+        const closest = [...(treeRun.result?.layers ?? [])].sort((a, b) => b.max_share - a.max_share)[0]
+        const l = layer ?? (st.kicadWhole ? closest && mapId('tree', closest.layer) : dc.result && mapLayers(dc.result)[0])
         if (l === undefined) return
+        const z = l === PLANE_Z, tree = !z && ofTree(l), source = (s: AppState) => (z ? s.pdn : tree ? treeDc(s) : s.dc), x = source(st)
+        if (!c || !p || !x?.result || !x.live || x.forGeometry !== geometry) return
+        if (x.stale || x.live.stale || (tree && treeRun.stale)) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
+        const m = mapOf(l), job = tree ? treeRun.jobId : dc.jobId
         const seq = ++mapSeq
         const f_hz = z ? get().cursorF ?? worstF(pdn.result!) : undefined
         try {
-          const map = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
-            : kicadMapOf(r!, l, x.live.sha256)
+          const whole = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
+            : m.kind === 'drop' ? kicadMapOf(dc.result!, l, x.live.sha256)
+              : kicadLayerMapOf(await call(() => client.call('dc.layer_map', { job_id: job!, layer: m.layer, kind: isShare(l) ? 'current' : 'rise', of: m.kind === 'return' ? 'return' : 'rail' })),
+                currentFindings(tree ? treeFindings(st) : dc.result!.findings), x.live.sha256)
           if (seq !== mapSeq) return
+          const sketch = fix === undefined ? undefined : [...(get().fixRun.result?.fixes ?? []), ...(get().capRun.result?.fixes ?? [])].find(x => x.id === fix)
+          const near = whole && sketch ? closeUp(whole, sketch.at_mm) : null
+          const map = near && sketch ? { ...near, rings_mm: [], outlines_mm: fixOutlines(sketch, z ? sketch.layers[0] : m.layer), zoom: true } : whole
           if (!map) { set(s => ({ kicadMap: { ...s.kicadMap, note: 'There is no copper to draw a map on.' } })); return }
           const { shown } = await c.showMap(map)
           if (seq !== mapSeq) return
           if (!shown) { markLiveStale(); await get().clearKicadMap(MAP_STALE); return }
-          set({ kicadMap: { layer: l, note: null, top: z ? map.top : map.top / 1000, ...(z ? { f_hz } : {}) } })
+          set({ kicadMap: { layer: l, note: null, top: m.kind === 'drop' && !z ? map.top / 1000 : map.top, ...(z ? { f_hz } : {}), ...(sketch ? { fix } : {}) } })
           // an edit or another rail while it was drawn: this map is not the shown result's any more
-          const now = z ? get().pdn : get().dc
-          if (now.result !== x.result || now.stale || now.live?.stale) await get().clearKicadMap(MAP_STALE)
+          const now = source(get())
+          if (now?.result !== x.result || now?.stale || now?.live?.stale) await get().clearKicadMap(MAP_STALE)
         } catch (e) {
           log('error', `The map was not drawn in KiCad: ${msg(e)}`)
           if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The map was not drawn in KiCad: ${msg(e)}` } }))
@@ -2028,7 +2439,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         } catch (e) { log('error', `Remove KiCad plugin failed: ${msg(e)}`) }
         await refreshPlugin()
       },
-      async solveLive() {
+      async solveLive(what = 'rail') {
         const kicad = platform.kicad, c = linkClient, st = get()
         if (!kicad || !c || solvingLive || refillBusy || st.running || st.opening || opens > 0) return
         if (st.link.state !== 'linked' && st.link.state !== 'other-board') return
@@ -2072,7 +2483,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           }
           const p = get().project
           if (!p || p.boardPath !== snap.path) return // overtaken by another open
+          if (what === 'board') { log('info', `Read live board ${snap.sha256.slice(0, 12)}`); return }
           log('info', `Solving live board ${snap.sha256.slice(0, 12)} (snapshot ${snap.path})`)
+          if (what === 'tree') { set({ running: null, phase: null }); await get().runTree(); return }
           if (!rail()?.net) { log('info', 'Live board open: choose the rail net, then Run all'); return }
           set({ running: null, phase: null })
           await get().runAll()
@@ -2172,9 +2585,16 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     crossProbeHook(s, prev)
     liveHook(s, prev)
     // a map never outlives the result it shows: an edit, a changed board or another rail takes it off the layout
-    const z = s.kicadMap.layer === PLANE_Z, now = z ? s.pdn : s.dc, was = z ? prev.pdn : prev.dc
-    if (s.kicadMap.layer !== null && now !== was && (now.result !== was.result || now.stale || now.live?.stale)) {
-      void s.clearKicadMap(now.stale || now.live?.stale ? MAP_STALE : undefined)
+    const id = s.kicadMap.layer, z = id === PLANE_Z
+    if (id === TRACE_MAP) {
+      if (s.traceRun !== prev.traceRun || s.geometry !== prev.geometry || s.project !== prev.project) { if (!s.traceRun.result || traceStale(s)) void s.clearKicadMap(TRACE_STALE) }
+      syncHook(s, prev)
+      return
+    }
+    const of = (x: AppState) => (z ? x.pdn : id !== null && ofTree(id) ? treeDc(x) : x.dc)
+    const now = of(s), was = of(prev)
+    if (id !== null && now !== was && (now?.result !== was?.result || now?.stale || now?.live?.stale)) {
+      void s.clearKicadMap(now?.stale || now?.live?.stale ? MAP_STALE : undefined)
     } else if (z && s.kicadPanel && s.cursorF !== prev.cursorF) { // the impedance map follows the plot's cursor once it rests
       clearTimeout(mapTimer)
       mapTimer = setTimeout(() => { const g = store.getState(); if (g.kicadMap.layer === PLANE_Z && g.cursorF !== g.kicadMap.f_hz) void g.showKicadMap(PLANE_Z) }, MAP_REST_MS)

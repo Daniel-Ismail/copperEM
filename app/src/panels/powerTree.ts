@@ -19,7 +19,8 @@ export interface PartDraft extends Record<Place, string> {
   /** of the parts on the board when it was confirmed; '' until it is saved */
   fingerprint: string
 }
-export interface LoadDraft { ref: string; max: string; min: string }
+/** `assumed`: where a suggested highest current comes from, until the user changes or confirms it */
+export interface LoadDraft { ref: string; max: string; min: string; assumed?: string }
 export interface TreeDraft {
   supply: { ref: string; net: string; voltage: string }
   ground: string
@@ -55,7 +56,7 @@ export function draftOf(t: PowerTree, rails: Rail[]): TreeDraft {
         ...emptyPart(k.kind ?? 'link'), ref: k.ref, from: k.from_net, to: k.to_net, r: text(k.r_ohm, 1000), vf: text(k.vf_v), confirmed: !!k.confirmed, fingerprint: k.fingerprint ?? '',
       })),
     ],
-    loads: Object.fromEntries(rails.filter((r) => treeNets(t).includes(r.net)).map((r) => [r.net, r.sinks.map((s) => ({ ref: s.ref, max: text(s.current_a), min: text(s.min_a) }))])),
+    loads: Object.fromEntries(rails.filter((r) => treeNets(t).includes(r.net)).map((r) => [r.net, r.sinks.map((s) => ({ ref: s.ref, max: text(s.current_a), min: text(s.min_a), ...(s.assumed ? { assumed: s.assumed } : {}) }))])),
   }
 }
 
@@ -135,7 +136,7 @@ export function treeOf(d: TreeDraft): PowerTree {
 
 export function sinksOf(d: TreeDraft): Record<string, Rail['sinks']> {
   return Object.fromEntries(Object.entries(d.loads).map(([net, list]) => [net, list.filter((l) => !loadError(l)).map((l) => ({
-    ref: l.ref.trim(), current_a: num(l.max)!, ...(l.min.trim() ? { min_a: num(l.min)! } : {}),
+    ref: l.ref.trim(), current_a: num(l.max)!, ...(l.min.trim() ? { min_a: num(l.min)! } : {}), ...(l.assumed ? { assumed: l.assumed } : {}),
   }))]))
 }
 

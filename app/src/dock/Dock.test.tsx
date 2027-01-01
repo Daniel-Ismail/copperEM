@@ -82,14 +82,64 @@ test('clicking a DC finding focuses it on the board', async () => {
   expect(st.selection.nets).toEqual(['+0V85_CORE'])
   expect(st.view.activeLayer).toBe('In2.Cu')
   expect(st.tab).toBe('board')
-  // the board view centres the camera on at_mm with a view 4 mm wide (BoardView.test: 'a center request ...')
-  expect(st.zoomRequest?.target).toEqual({ kind: 'center', x: 92.5, y: 33, widthMm: 4 })
+  // 20 mm of board around the point, and the point ringed with the finding's id
+  expect(st.zoomRequest?.target).toEqual({ kind: 'box', box: { x0: 82.5, y0: 23, x1: 102.5, y1: 43 } })
+  expect(st.selection.mark).toEqual({ x: 92.5, y: 33, label: 'IR-001' })
+  act(() => { store.getState().select('net', 'SIG') }) // the ring goes with any other selection
+  expect(store.getState().selection.mark ?? null).toBeNull()
 })
 
-test('clicking a PDN finding moves the Z(f) cursor', async () => {
+test('clicking a PDN fail or a model warning shows its parts on the board', async () => {
+  const fp = (ref: string, x: number, y: number, layer = 'F.Cu') => ({ ref, value: '', at_mm: [x, y], rot_deg: 0, layer, uuid: ref, bbox_mm: [x - 1, y - 1, x + 1, y + 1] })
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', rails: [rail], overrides: {},
+    board: { ...board, footprints: [fp('U1', 50, 20), fp('C10', 80, 30, 'B.Cu'), fp('C11', 60, 20, 'B.Cu')] } })
+  client.onPdn(pdnWire({ findings: PDN_FINDINGS.map((f) => (f.rule === 'PDN-CAVITY' ? f : { ...f, parts: ['C10', 'C11', 'NOT_ON_BOARD'] })) }))
+  await act(() => store.getState().openProject('/p/demo.project.toml'))
+  await act(() => store.getState().runAll())
+  act(() => { store.getState().setTab('pdn'); store.getState().setView({ visible: { 'B.Cu': false } }) })
+  mount()
+  fireEvent.click(row('PDN-001')) // a frequency: it is at the load the impedance is judged at, with the capacitors named
+  let st = store.getState()
+  expect(st.tab).toBe('board')
+  expect(st.selection.parts).toEqual(['U1', 'C10', 'C11'])
+  expect(st.selection.nets).toEqual(['+0V85_CORE'])
+  expect(st.selection.mark).toEqual({ x: 50, y: 20, label: 'PDN-001' })
+  expect(st.view.visible['B.Cu']).toBe(true)
+  expect(st.zoomRequest?.target).toEqual({ kind: 'box', box: { x0: 46, y0: 15, x1: 84, y1: 35 } })
+  act(() => { store.getState().setTab('pdn') })
+  fireEvent.click(row('MODEL-001')) // no position and no frequency: its capacitors
+  st = store.getState()
+  expect(st.tab).toBe('board')
+  expect(st.selection.parts).toEqual(['C10', 'C11'])
+  expect(st.selection.mark ?? null).toBeNull()
+  act(() => { store.getState().setTab('pdn') })
+  fireEvent.click(row('PDN-009')) // a plane resonance: the whole rail
+  st = store.getState()
+  expect(st.tab).toBe('board')
+  expect(st.selection).toMatchObject({ nets: ['+0V85_CORE'], parts: [] })
+  expect(st.zoomRequest?.target).toEqual({ kind: 'selection' })
+})
+
+test('on the Signal integrity tab a finding is shown there, with its trace picked', async () => {
+  await act(() => store.getState().runAll())
+  const f = { ...store.getState().dc.result!.findings.find((x) => x.id === 'IR-001')!, id: 'SI-001', rule: 'SI-PLANE', net: 'SIG' }
+  const pickSi = vi.fn()
+  act(() => store.setState((s) => ({ tab: 'si' as const, pickSi, siRun: { ...s.siRun, result: { findings: [f], checks: [] } as unknown as NonNullable<typeof s.siRun.result> } })))
+  mount()
+  fireEvent.click(screen.getByRole('tab', { name: /^Findings/ }))
+  fireEvent.click(row('SI-001'))
+  const st = store.getState()
+  expect(st.tab).toBe('si')
+  expect(pickSi).toHaveBeenCalledWith('SIG', { x: 92.5, y: 33, layer: 'In2.Cu' })
+  expect(st.selection.mark).toEqual({ x: 92.5, y: 33, label: 'SI-001' })
+  expect(st.zoomRequest?.target.kind).toBe('box')
+})
+
+test('the Z(f) plot button of a PDN finding moves the Z(f) cursor', async () => {
   await act(() => store.getState().runAll())
   mount()
-  fireEvent.click(row('PDN-001'))
+  expect(screen.queryByRole('button', { name: 'Show IR-001 on the Z(f) plot' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show PDN-001 on the Z(f) plot' }))
   expect(store.getState().tab).toBe('pdn')
   expect(store.getState().cursorF).toBe(9.9e5)
 })
@@ -143,7 +193,8 @@ test('the Fix disclosure expands the fix inline without focusing the finding', a
   expect(store.getState().selection.nets).toEqual([]) // the disclosure does not select
 })
 
-test('a finding with neither at_mm nor f_hz is not clickable', async () => {
+test('a finding with nothing on the board and no frequency is not clickable', async () => {
+  client.onPdn(pdnWire({ findings: PDN_FINDINGS.map((f) => (f.id === 'MODEL-001' ? { ...f, net: null, parts: ['NOT_ON_BOARD'] } : f)) }))
   await act(() => store.getState().runAll())
   act(() => { store.getState().setTab('classification') })
   mount()

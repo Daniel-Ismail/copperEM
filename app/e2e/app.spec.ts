@@ -143,14 +143,24 @@ test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding 
   expect(st.tab).toBe('board')
   expect(st.nets).toEqual([first.net])
   expect(st.layer).toBe(first.layer)
-  // centred on at_mm with a 4 mm wide view area
+  // 20 mm of board or more around at_mm, its point ringed
+  await expect(page.getByTestId('finding-mark')).toContainText(first.id)
   const view = await page.evaluate(() => {
     const s = (window as any).__emsolver.store.getState()
     const el = document.querySelector('[aria-label="Board view"]') as HTMLElement
-    return { cam: s.camera, w: el.clientWidth }
+    return { cam: s.camera, w: el.clientWidth, h: el.clientHeight }
   })
-  expect(view.cam.zoom * 4).toBeLessThanOrEqual(view.w)
-  expect(view.cam.zoom * 4).toBeGreaterThan(0.85 * view.w)
+  expect(Math.min(view.w, view.h) / view.cam.zoom).toBeGreaterThanOrEqual(20)
+  expect(Math.min(view.w, view.h) / view.cam.zoom).toBeLessThan(30)
+
+  // a PDN finding opens the board too, from the PDN tab, with its parts outlined
+  const pdn = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result.findings.find((f: any) => f.f_hz !== null && f.parts.length))
+  await page.getByRole('tab', { name: /PDN impedance/ }).click()
+  await page.locator(`[data-finding="${pdn.id}"]`).click()
+  const on = await page.evaluate(() => { const s = (window as any).__emsolver.store.getState(); return { tab: s.tab, parts: s.selection.parts } })
+  expect(on.tab).toBe('board')
+  expect(on.parts).toEqual(expect.arrayContaining(pdn.parts))
+  await expect(page.getByTestId('finding-mark')).toContainText(pdn.id)
   expect(errors).toEqual([])
 })
 

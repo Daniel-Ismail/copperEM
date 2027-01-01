@@ -5,10 +5,12 @@ import { eng } from '../format'
 import { useApp } from '../store/context'
 import { linkText } from '../link/format'
 import { liveTag } from '../nets/status'
+import { progressText } from '../store/si'
 import { fmtMm, type DcResult, type Tab } from '../store/store'
 
 const TAB_HINTS: Record<Exclude<Tab, 'board'>, string> = {
   classification: 'Filter, confirm or override classes · Highlight shows a net on the board',
+  si: 'Click a trace to see its cross-section · Shift-click adds a net',
   pdn: 'Hover the plot to read |Z| and map the plane · ← → step one sample',
   view3d: 'Drag to orbit · Shift-drag pan · wheel zoom · double-click selects',
 }
@@ -34,7 +36,7 @@ function copperCells(r: DcResult): number {
  */
 export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void> }) {
   const s = useApp(useShallow((st) => ({
-    engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, tree: st.treeRun.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
+    engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, tree: st.treeRun.progress, si: st.siRun, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
     tab: st.tab, hint: st.hint, zoom: st.camera?.zoom, fitZoom: st.fitZoom, layers: st.project?.board.layers,
     selNet: st.selection.nets[0], activeLayer: st.view.activeLayer, link: st.link, stackupDiffers: st.stackupDiffers,
   })))
@@ -57,15 +59,17 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
     dot = DOT.busy
   }
   else if (s.phase === 'pdn') { state = 'Solving PDN…'; dot = DOT.busy }
+  else if (s.phase === 'si') { state = progressText(s.si.progress); dot = DOT.busy }
   else if (s.phase === 'report') { state = 'Exporting report…'; dot = DOT.busy }
   else if (s.phase === 'compare') { state = 'Comparing rail switches…'; dot = DOT.busy }
   else if (s.engine.status === 'starting') { state = 'Starting engine…'; dot = DOT.busy }
   else { state = `Ready${s.engine.version ? ` · engine ${s.engine.version}` : ''}`; dot = DOT.ready }
 
   const d = s.dc.result, p = s.pdn.result
-  const runTags = [...new Set([...(d ? [liveTag(s.dc)] : []), ...(p ? [liveTag(s.pdn)] : [])].filter(Boolean) as string[])]
+  const runTags = [...new Set([...(d ? [liveTag(s.dc)] : []), ...(p ? [liveTag(s.pdn)] : []), ...(s.si.result ? [liveTag(s.si)] : [])].filter(Boolean) as string[])]
   const runText = [
     d ? `DC solve ${d.converged ? 'converged' : 'did not converge'}${s.dc.durationMs !== undefined ? ` in ${s.dc.durationMs} ms` : ''}` : s.dc.error ? 'DC run failed' : null,
+    s.si.result ? `SI ${s.si.durationMs !== undefined ? `run in ${eng(s.si.durationMs / 1e3, 's')}` : 'run done'}` : s.si.error ? 'SI run failed' : null,
     p ? `PDN sweep${s.pdn.durationMs !== undefined ? ` in ${s.pdn.durationMs} ms` : ''}` : s.pdn.error ? 'PDN run failed' : null,
   ].filter(Boolean).join(' · ') || 'No results yet'
 
