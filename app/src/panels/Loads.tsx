@@ -54,7 +54,7 @@ export function Loads() {
         </div>
         {rise && result.return && (
           <div aria-label="GND rise provenance" style={{ display: 'flex', alignItems: 'center', fontSize: 10.5, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-            <span>{`GND rise: ${result.return.net} own return${result.return.source_ref ? ` to ${result.return.source_ref}` : ''}`}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{`GND rise: ${result.return.net} own return${result.return.source_ref ? ` to ${result.return.source_ref}` : ''}`}</span>
             <ReturnProvenance ret={result.return} stale={stale} />
           </div>
         )}

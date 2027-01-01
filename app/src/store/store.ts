@@ -62,6 +62,8 @@ export interface Selection {
   nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean
   /** what was double-clicked in the 3D view (`select3d`): the right panel shows its 3D details; any other selection drops it */
   pick3d?: Pick3d | null
+  /** the finding shown on the board: its point, ringed and labelled with its id; any other selection drops it */
+  mark?: { x: number; y: number; label: string } | null
 }
 /** A 3D view selection: a via (scene name, net, board position), a decap (ref) or a copper sheet (layer, net). */
 export type Pick3d =
