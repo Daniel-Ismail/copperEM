@@ -8,6 +8,8 @@ import { ZPlot } from '../plots/ZPlot'
 import { signoffPdn } from '../store/fullwave'
 import { useApp, useAppStore } from '../store/context'
 import { worstF } from '../store/store'
+import { isCurrent } from '../link/kicadItems'
+import { Changes, Fixes } from './KicadFixes'
 import { FindingRows, MapPicker } from './KicadMap'
 import { KicadSetup } from './KicadSetup'
 import { TreeResultPage, TreeSetupPage } from './KicadTree'
@@ -138,7 +140,9 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
                 {r && <MapPicker busy={busy} linked={linked} stale={stale} />}
                 {s.note && <div role="alert" style={{ ...body, color: 'var(--warn)' }}>{s.note}</div>}
 
+                {r && rail && <Changes of={rail.net} stale={stale} />}
                 <FindingRows findings={findings} linked={linked} />
+                {findings.some(isCurrent) && <Fixes busy={busy} linked={linked} />}
 
                 {p && (
                   <section aria-label="Impedance">

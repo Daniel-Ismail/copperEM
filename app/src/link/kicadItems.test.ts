@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { decodeF32, encodeF32 } from '../engine/decode'
 import type { DcVia, Finding } from '../engine/types'
-import { currentFindings, isShare, kicadLayerMapOf, mapId, mapOf, ofTree, topVias } from './kicadItems'
+import { closeUp, currentFindings, isShare, kicadLayerMapOf, mapId, mapOf, ofTree, topVias } from './kicadItems'
 
 const seg = (uuid: string, current_a: number, from_layer = 'F.Cu', to_layer = 'In1.Cu', connected = true): DcVia => ({
   name: `via ${uuid} ${from_layer}-${to_layer}`, at_mm: [0, 0], net: 'GND', from_layer, to_layer, current_a, connected,
@@ -50,4 +51,12 @@ describe('current maps', () => {
     const g = f('VIA-CURRENT', null, [3, 3])
     expect(currentFindings([g, f('DC-DROP', null, [3, 3]), { ...g }])).toEqual([g])
   })
+})
+
+it('a close-up is the part of the map around a place, on the same copper', () => {
+  const m = { x0_mm: 10, y0_mm: 20, h_mm: 1, nx: 4, ny: 3, values: encodeF32(Float32Array.from({ length: 12 }, (_, i) => i)), top: 1, sha256: 's', rings_mm: [] }
+  const c = closeUp(m, [12.5, 21.5], 1)! // x 11.5 to 13.5, y 20.5 to 22.5
+  expect([c.x0_mm, c.y0_mm, c.nx, c.ny]).toEqual([12, 21, 2, 2])
+  expect([...decodeF32(c.values, 4)]).toEqual([6, 7, 10, 11])
+  expect(closeUp(m, [100, 100], 1)).toBeNull()
 })

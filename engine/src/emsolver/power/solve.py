@@ -118,6 +118,7 @@ class TreeResult:
     h: dict[str, float]
     currents: dict[str, dict[str, float]] = field(default_factory=dict)  # net -> part -> A at full load
     warnings: list[str] = field(default_factory=list)  # of the whole tree
+    solved: dict[str, Rail] = field(default_factory=dict)  # every net as its full-load map was solved (the ground's included)
 
 
 @dataclass(frozen=True)
@@ -561,8 +562,11 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
         thin = _Case(_copper(m, fine, g, 1 / (1 - CU_THICKNESS_TOL)))
     except TreeCollapse:
         thin = None  # passes only with nominal copper: said in the rails' notes
-    return _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_in, final, temp, open_parts or [], whole,
+    res = _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_in, final, temp, open_parts or [], whole,
                    [c for c in idle if c.ref not in whole.ignored], [x.ref for x in changed_parts(board, tree)])
+    res.solved = {n: Rail(n, Terminal(source[n], voltage=0.0), [replace(t, current=amps[n].get(t.ref, 0.0)) for t in sinks[n]], temp)
+                  for n in cu}
+    return res
 
 
 def _copper(m: _Model, units: dict[str, _Unit], g: str, scale: float = 1.0) -> _Copper:

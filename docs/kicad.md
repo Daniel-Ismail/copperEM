@@ -58,6 +58,18 @@ hold, check each part and confirm it. **Run on this layout** then solves every r
 The result lists the rails, the tightest first; click one for its own page and its impedance. The current maps then cover every net of
 the tree, with the whole current of the ground.
 
+**Suggest fixes** (under the findings) works out what to change where a current limit is passed: how many vias to add and where, or how
+far to widen the copper. Each change is made on a copy of the board and solved again, so the new share of the limit and the new
+drop are calculated, not estimated; so is the effect of all of them together. Click one for a close-up of it on the layout, the new vias and copper
+outlined in white.
+CopperEM never changes your copper. New copper keeps 0.2 mm from other nets and 0.5 mm from the board edge and may only push back the
+ground pour, never another supply or a switching node. Your own design rules can be stricter: refill the zones and run DRC after the
+change, then run again. "No room" means that something beside it is in the way.
+
+**Before and after**: from the second run on, the result shows what changed since the run before: each load's drop, the places over a
+current limit and the highest impedance. **Compare later runs with this** keeps one run as the reference. When a setting changed too, it
+says so. The runs are kept until you close the window or open another board.
+
 The current limits are warnings, not failures. IPC-2221 is a rule for long tracks: a neck of a few millimetres between wide copper is
 cooled by that copper and runs cooler than the rule says. A long narrow stretch over its limit is the one to widen.
 

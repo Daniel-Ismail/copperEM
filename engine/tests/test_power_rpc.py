@@ -161,3 +161,23 @@ def test_check_gives_fingerprints_and_names_what_changed():
         kept = [{**c, "fingerprint": prints[f"{c['ref']}|{c['out_net']}"]} for c in TREE["converters"]]
         assert ask({**TREE, "converters": kept})["changed"] == []
         assert ask({**TREE, "converters": [{**kept[0], "fingerprint": "0"}, kept[1]]})["changed"] == [{"ref": "U1", "net": "VA"}]
+
+
+def test_fixes_of_a_tree_are_solved_one_by_one_and_all_together():
+    hot = [{**RAILS[0], "sinks": [{"ref": "U5", "current_a": 6.0}]}]
+    with InProc() as srv:
+        srv.boards["x"] = board()
+        job = srv.m_tree_run({"board_id": "x", "tree": TREE, "rails": hot})["job_id"]
+        r = srv.m_tree_result({"job_id": job})
+        with pytest.raises(RpcError, match="give the tree's job"):
+            srv.m_fix_start({"job_id": r["dc_job_ids"]["VA"]})
+        x = srv.m_fix_result({"job_id": srv.m_fix_start({"job_id": job})["job_id"]})
+    assert [f["id"] for f in x["fixes"]] == [f"FIX-{k}" for k in range(1, len(x["fixes"]) + 1)]
+    f = next(f for f in x["fixes"] if f["net"] == "VA")
+    assert (f["kind"], f["fits"]) == ("copper", True)
+    assert f["share_after"] < f["share_before"] and f["drop_after_v"] < f["drop_before_v"]
+    assert f["copper"][0]["layer"] == "F.Cu" and "Widen the copper on F.Cu" in f["text"]
+    t = x["together"]
+    load, = [q for q in t["loads"] if (q["net"], q["ref"]) == ("VA", "U5")]
+    assert load["before_v"] == r["rails"]["VA"]["loads"][0]["total_v"] and load["after_v"] < load["before_v"]
+    assert t["over_after"] < t["over_before"]

@@ -106,3 +106,32 @@ test('a stale tree result never reads as a verdict', async () => {
   expect(screen.queryByText(/over budget|within budget/)).toBeNull()
   expect((screen.getByLabelText('Layer of the map') as HTMLSelectElement).disabled).toBe(true)
 })
+
+test('a fix says what it does to the limit and the drop, and one without room says so', () => {
+  const s = solved() as any
+  const fix = (id: string, over: object) => ({ id, kind: 'vias', text: 'Add 2 vias', net: 'GND', layers: ['F.Cu', 'B.Cu'], at_mm: [1, 1], fits: true, partial: false, share_before: 2.2, share_after: 0.76,
+    load: 'U3', drop_before_v: 0.0125, drop_after_v: 0.0115, takes_from: [], vias: [], copper: [], items: [], ...over })
+  const showFix = vi.fn(async () => {})
+  show({ ...s, showFix, fixRun: { forJob: 't1', busy: false, result: { left_out: 3, fixes: [fix('FIX-1', {}), fix('FIX-2', { fits: false, share_after: null, drop_after_v: null }), fix('FIX-3', { share_after: 1.4, takes_from: ['GND'] })],
+    together: { over_before: 5, over_after: 2, loads: [{ net: '+5V', ref: 'U3', before_v: 0.03, after_v: 0.02, budget_v: 0.1 }] } } } })
+  fireEvent.click(screen.getByRole('tab', { name: /Result/ }))
+  const list = screen.getByRole('region', { name: 'Suggested fixes' })
+  expect(list.textContent).toContain('220 % → 76 % of the limit · U3 12.5 mV → 11.5 mV')
+  expect(list.textContent).toContain('No room beside it')
+  expect(list.textContent).toContain('Not enough alone')
+  expect(list.textContent).toContain('3 more places are not worked out')
+  expect(within(list).getByRole('group', { name: 'All fixes together' }).textContent).toContain('5 places over the limit now, 2 after')
+  fireEvent.click(within(list).getAllByRole('button')[0])
+  expect(showFix).toHaveBeenCalledWith('FIX-1')
+})
+
+test('before and after: what moved, and a changed setting is said', () => {
+  const rec = (at: string, v: number, settings: string, over: number) => ({ of: '*', at, sha256: at, settings, over, loads: [{ net: '+5V', ref: 'U3', total_v: v, budget_v: 0.1 }, { net: '+3V3', ref: 'U4', total_v: 0.12, budget_v: 0.1 }] })
+  const store = show({ ...solved(), runHistory: { '*': { last: rec('10:05', 0.03, 'b', 1), previous: rec('10:00', 0.04, 'a', 4) } } })
+  fireEvent.click(screen.getByRole('tab', { name: /Result/ }))
+  const box = screen.getByRole('region', { name: 'Before and after' })
+  expect(box.textContent).toMatch(/Since the last run, 10:00.*A setting changed too.*\+5V · U340\.0 mV → 30\.0 mV−10\.0 mV.*Places over a current limit: 4 → 1/)
+  expect(box.textContent).not.toContain('U4')
+  fireEvent.click(within(box).getByRole('button', { name: 'Compare later runs with this' }))
+  expect(store.getState().runHistory['*'].kept?.at).toBe('10:05')
+})

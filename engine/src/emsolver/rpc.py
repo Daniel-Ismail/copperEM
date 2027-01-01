@@ -28,7 +28,7 @@ from typing import Any, TextIO
 
 import numpy as np
 import shapely
-from shapely import get_coordinates
+from shapely import LineString, get_coordinates
 from shapely.ops import unary_union
 
 from . import __version__
@@ -73,8 +73,10 @@ from .power.findings import outcome_dict, tree_dict
 from .project import (ProjectError, RailSpec, board_ref, load_project, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
-from .dc.loading import LayerMap, current_maps, drop_maps, layer_peaks, merge_maps, via_discs
-from .dc.return_net import ReturnResult, run_return
+from .dc.loading import LayerMap, copper_share, current_maps, drop_maps, layer_peaks, merge_maps, via_discs
+from .dc.network import solve_dc_once
+from .dc.return_net import ReturnResult, return_rail, run_return
+from .fixes import Fix, Solved, count_over, suggest, together, with_fixes
 from .dc.run import DcResult, run_dc
 from .pdn.run import PdnResult
 
@@ -87,6 +89,7 @@ PATH_FIELDS = ("path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with")  #
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept; the same
 # for PDN jobs (pdn.start), kept apart: neither kind evicts the other
 RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
+KEEP_FIXES = 2  # finished fix.start jobs kept
 KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dropped)
 # the full-wave check (pdn.fullwave.*, spec §6.7; docs/rpc.md)
 FULLWAVE_ERROR = 1007  # openEMS missing or failing, a model refused, a time limit used up, an estimate past its bound
@@ -268,6 +271,9 @@ class _TreeJob:
     rise: list[LayerMap]  # the ground above the supply's ground pads, V
     vias: list  # ViaSegment of every net, with their limits
     limits: list[float | None]
+    solved: list[Solved]  # every net at full load, for fix.start
+    ground: str
+    again: Callable[[Board], object]  # the same run on another board: its power.solve.TreeResult
 
 
 @dataclass
@@ -303,6 +309,7 @@ class Server(Endpoint):
         # power tree runs (tree.run). Each rail of a run is a finished DC job of its own; those of a board's latest run
         # are kept as long as the run is, outside KEEP_RESULTS: they share one ground solution, and the user reads them
         # as one result
+        self.fix_jobs: OrderedDict[str, Future] = OrderedDict()  # the KEEP_FIXES latest
         self.tree_jobs: dict[str, Future] = {}
         self.tree_board: dict[str, str] = {}  # tree job -> its board
         self.tree_of: dict[str, str] = {}  # DC job -> the tree job it belongs to
@@ -606,7 +613,8 @@ class Server(Endpoint):
                     self.job_meta[ids[net]] = (board_id, by_net[net].settings())  # as the project has the rail
                     self.job_seq[ids[net]] = next(self.seq)
                     self.tree_of[ids[net]] = job_id
-            return self._tree_job(b, tree, res, ids)
+            return self._tree_job(b, tree, res, ids,
+                                  lambda other: run_power_tree(other, tree, rails, overrides, netclasses)[0])
 
         with self.jobs_lock:
             fut = self.tree_jobs[job_id] = self.job_pool.submit(work)
@@ -615,7 +623,7 @@ class Server(Endpoint):
         return {"job_id": job_id}
 
     @staticmethod
-    def _tree_job(b: Board, tree, res, ids: dict[str, str]) -> _TreeJob:
+    def _tree_job(b: Board, tree, res, ids: dict[str, str], again) -> _TreeJob:
         """The run's wire form and maps. findings: the current limits on the tree's nets that are no rail of the project. A
         rail's own are in its result, the ground's in every rail's."""
         solved = [*res.nets.values(), res.ground]
@@ -631,7 +639,7 @@ class Server(Endpoint):
         current = [m for s in solved for m in current_maps(s)]
         wire = {**tree_dict(res), "warnings": [note_dict(w) for w in res.warnings], "findings": found,
                 "layers": layer_peaks(b, current, vias, limits)}
-        return _TreeJob(wire, ids, current, drop_maps(res.ground), vias, limits)
+        return _TreeJob(wire, ids, current, drop_maps(res.ground), vias, limits, _tree_solved(res), tree.ground, again)
 
     def m_dc_layer_map(self, params: dict) -> dict:
         """One layer of a finished DC job or tree run as one map: `kind` "current" (share of the current limit of copper and
@@ -706,6 +714,66 @@ class Server(Endpoint):
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
         job: _TreeJob = fut.result()
         return {**job.wire, "dc_job_ids": job.rails}
+
+    def m_fix_start(self, params: dict) -> dict:
+        """Work out what to change where a finished DC job or tree run is over a current limit, and solve each change."""
+        job_id = _need(params, "job_id")
+        with self.jobs_lock:
+            tree_fut, board_id = self.tree_jobs.get(job_id), self.tree_board.get(job_id)
+            if job_id in self.tree_of:
+                raise RpcError(INVALID_PARAMS, f"job {job_id!r} is one rail of a power tree: give the tree's job")
+        if tree_fut is None:
+            fut, (board_id, settings) = self._kept_job(job_id)
+            job = fut.result()
+            self._used(job_id)
+        else:
+            job = tree_fut.result()
+        with self.boards_lock:
+            b = self.boards.get(board_id)
+        if b is None:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: its board is closed")
+        fix_id = uuid.uuid4().hex[:12]
+
+        def tell(step, steps, text):
+            self.notify("fix.progress", {"job_id": fix_id, "step": step, "steps": steps, "text": text})
+
+        def work() -> dict:
+            if tree_fut is not None:
+                solved, ground, measure = job.solved, job.ground, lambda other: _tree_measure(other, job.again(other))
+                before = {(net, x["ref"]): x["total_v"] for net, r in job.wire["rails"].items() for x in r["loads"]}
+                budget = {net: r["budget_v"] for net, r in job.wire["rails"].items()}
+            else:
+                spec = rail_spec_from_dict(settings, 1)
+                solved, ground, budget = _rail_solved(b, spec, job), spec.ref_net, {spec.net: job.dc.budget_v}
+                measure = lambda other: _rail_measure(other, spec, job, solved)  # noqa: E731
+                before = {(spec.net, ref): v for ref, v in _rail_totals(job, {s.net: s.sol for s in solved}, spec).items()}
+            fixes, left = suggest(b, solved, ground, tell)
+            fit = together(fixes)
+            out = {"fixes": [_fix_dict(b, f, k) for k, f in enumerate(fixes, start=1)], "left_out": left, "together": None}
+            if fit:
+                tell(len(fixes) + 1, len(fixes) + 1, "all of them together")
+                after, over = measure(with_fixes(b, fit))
+                out["together"] = {
+                    "over_before": sum(count_over(b, s.sol) for s in solved), "over_after": over,
+                    "loads": [{"net": n, "ref": ref, "before_v": v, "after_v": after[n, ref], "budget_v": budget[n]}
+                              for (n, ref), v in before.items() if (n, ref) in after]}
+            return out
+
+        with self.jobs_lock:
+            self.fix_jobs[fix_id] = self.job_pool.submit(work)
+            for old in [j for j, f in self.fix_jobs.items() if f.done()][:max(0, len(self.fix_jobs) - KEEP_FIXES)]:
+                del self.fix_jobs[old]
+                self.gone[old] = ""
+        return {"job_id": fix_id}
+
+    def m_fix_result(self, params: dict) -> dict:
+        job_id = _need(params, "job_id")
+        with self.jobs_lock:
+            fut, gone = self.fix_jobs.get(job_id), job_id in self.gone
+        if fut is None:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again") if gone \
+                else RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        return fut.result()
 
     def _bound_transient(self) -> None:
         """Drop the oldest finished transient jobs beyond KEEP_TRANSIENT (the app fetches each right after dc.run,
@@ -1841,6 +1909,72 @@ def _limits(b: Board, vias, notes: list[Note], prefix: str = "") -> list[float |
         n = _findings_unavailable(e)
         notes.append(Note(prefix + str(n), severity_of(n)))
         return [None] * len(vias)
+
+
+def _tree_solved(res) -> list[Solved]:
+    return [Solved(n, res.solved[n], s, merge=True) for n, s in [*res.nets.items(), (res.tree.ground, res.ground)]]
+
+
+def _tree_measure(b: Board, res) -> tuple[dict, int]:
+    """({(net, load): total drop}, places over a current limit) of a tree run."""
+    return ({(net, ref): x.total_v for net, (dc, _) in res.rails.items() for ref, x in dc.tree.loads.items()},
+            sum(count_over(b, s.sol) for s in _tree_solved(res)))
+
+
+def _rail_solved(b: Board, spec: RailSpec, job: _DcJob) -> list[Solved]:
+    out = [Solved(spec.net, rail_of(spec), job.dc.solution)]
+    back = return_rail(b, spec)[0] if job.ret else None
+    return [*out, Solved(spec.ref_net, back, job.ret.dc.solution)] if back else out
+
+
+def _rail_totals(job: _DcJob, sols: dict, spec: RailSpec) -> dict[str, float]:
+    """Per load what counts against the budget: the drop, with the ground's rise when it is in the budget."""
+    back = sols.get(spec.ref_net) if job.budget_mode == RAIL_RETURN else None
+    return {ref: v + (back.load_drops[ref] if back else 0.0) for ref, v in sols[spec.net].load_drops.items()}
+
+
+def _rail_measure(b: Board, spec: RailSpec, job: _DcJob, solved: list[Solved]) -> tuple[dict, int]:
+    sols = {}
+    for s in solved:
+        cu = net_copper(b, s.net)
+        sol = solve_dc_once(b, s.rail, s.sol.h, guess=s.sol, net_cu=cu)
+        sols[s.net] = replace(sol, loading=copper_share(b, sol, cu))
+    return ({(spec.net, ref): v for ref, v in _rail_totals(job, sols, spec).items()},
+            sum(count_over(b, s) for s in sols.values()))
+
+
+def _fix_dict(b: Board, f: Fix, k: int) -> dict:
+    at = [f.at[0] * MM, f.at[1] * MM]
+    where = f"at ({at[0]:.1f}, {at[1]:.1f}) mm"
+    parts = [n for n in f.helps if n.startswith("via ")]
+    if f.kind == "vias":
+        n, dia = len(f.vias), f"{f.vias[0].diameter * MM:g}/{f.vias[0].drill * MM:g} mm " if f.vias else ""
+        text = f"Add {n} {dia}via{'' if n == 1 else 's'} beside {f.helps[0]} {where}" if n else f"More vias beside {f.helps[0]} {where}"
+        if n and f.copper:
+            text += f", with new copper on {' and '.join(f.copper)}"
+    else:
+        text = f"Widen the copper on {f.layers[0]} {where} from {f.width[0] * MM:.2f} to {f.width[1] * MM:.2f} mm"
+        if f.fits and f.partial:
+            text += ", as far as there is room"
+    return {"id": f"FIX-{k}", "kind": f.kind, "text": text, "net": f.net, "layers": list(f.layers), "at_mm": at, "fits": f.fits,
+            "partial": f.partial, "share_before": f.share_before, "share_after": f.share_after, "load": f.load,
+            "drop_before_v": f.drop_before, "drop_after_v": f.drop_after, "takes_from": list(f.takes_from),
+            "vias": [{"at_mm": [v.center[0] * MM, v.center[1] * MM], "diameter_mm": v.diameter * MM, "drill_mm": v.drill * MM}
+                     for v in f.vias],
+            "copper": [{"layer": layer, "ring_mm": [[round(x * MM, 4), round(y * MM, 4)] for x, y in p.exterior.coords]}
+                       for layer, g in f.copper.items() for p in g.geoms],
+            "items": [u for u in ([b.vias[int(n[4:])].uuid for n in parts] or _items_near(b, f)) if u]}
+
+
+def _items_near(b: Board, f: Fix) -> list[str]:
+    """What KiCad can select to show the place of a fix: the net's tracks on that layer there, else its nearest via."""
+    if f.stretch is not None:
+        on = [t.uuid for t in b.tracks if t.net == f.net and t.layer == f.layers[0]
+              and LineString([t.start, t.end]).intersects(f.stretch)]
+        if on:
+            return on[:20]
+    vias = [v for v in b.vias if v.net == f.net]
+    return [min(vias, key=lambda v: math.dist(v.center, f.at)).uuid] if vias else []
 
 
 def _netclasses(params: dict) -> dict[str, str]:

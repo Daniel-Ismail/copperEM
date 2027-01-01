@@ -32,13 +32,14 @@ export interface Notifications {
   'pdn.progress': PdnProgress
   'pdn.fullwave.progress': FullwaveProgress
   'tree.progress': TreeProgress
+  'fix.progress': TreeProgress
 }
 export type NotifyMethod = keyof Notifications
 
 export class EngineClient {
   private core: RpcCore
   private progressCbs: { [M in NotifyMethod]: Set<(p: Notifications[M]) => void> } = {
-    'dc.progress': new Set(), 'pdn.progress': new Set(), 'pdn.fullwave.progress': new Set(), 'tree.progress': new Set(),
+    'dc.progress': new Set(), 'pdn.progress': new Set(), 'pdn.fullwave.progress': new Set(), 'tree.progress': new Set(), 'fix.progress': new Set(),
   }
 
   constructor(t: Transport, log: (l: LogLine) => void = () => {}) {
