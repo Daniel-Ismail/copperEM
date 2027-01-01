@@ -5,7 +5,7 @@
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { isRefused } from '../engine/types'
 import type {
-  FullwaveEstimate, FullwaveLocate, FullwaveMode, FullwavePhase, FullwavePreset, FullwaveProgress, FullwaveResultWire, LogLine, Methods, PdnResult,
+  FullwaveEstimate, FullwaveEstimateRow, FullwaveLocate, FullwaveMode, FullwavePhase, FullwavePreset, FullwaveProgress, FullwaveResultWire, LogLine, Methods, PdnResult,
 } from '../engine/types'
 import { isStale } from '../nets/status'
 import type { AppState, PdnState } from './store'
@@ -127,6 +127,13 @@ export function selectedPreset(f: FullwaveState): FullwavePreset | null {
   const rows = f.estimate?.presets
   if (f.pick && (!rows || rows.some((r) => r.preset === f.pick && !isRefused(r)))) return f.pick
   return f.estimate?.default ?? null
+}
+/** Whether the limit stops this check with nothing to compare: the engine refuses to run it. */
+export const isPointless = (r: FullwaveEstimateRow, e: FullwaveEstimate): boolean => !r.fits && (r.f_lo_hz === null || r.f_lo_hz >= e.f_top_hz)
+/** The estimate's row of the selected preset, when it can run. */
+export function selectedRow(f: FullwaveState): FullwaveEstimateRow | undefined {
+  const p = selectedPreset(f)
+  return f.estimate?.presets.find((r): r is FullwaveEstimateRow => r.preset === p && !isRefused(r))
 }
 /** The time limit a run or an estimate asks for (s): the person's, else the last estimate's; `undefined`: the engine's default. */
 export const timeLimitOf = (f: FullwaveState): number | undefined => f.timeLimitS ?? f.estimate?.time_limit_s

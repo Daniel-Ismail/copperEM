@@ -181,6 +181,33 @@ test('a rail with parts the full-wave model cannot draw: every preset refused wi
   }
   for (const name of ['Fast', 'Standard', 'Fine']) expect(radio(name).disabled).toBe(true)
   expect(button('Run').disabled).toBe(true)
+  // in full below the table, once, a line per reason
+  const note = screen.getByRole('note', { name: 'Why this rail cannot be checked' })
+  expect([...note.children].map((x) => x.textContent)).toEqual([
+    'openEMS cannot check this rail on any mesh. Another mode or time limit does not change that.', ...why.split('; '),
+  ])
+})
+
+test('a preset the limit would stop with nothing to compare cannot run until the limit is raised, in one click', async () => {
+  await setup()
+  await mount()
+  const answer = fw.answers()['pdn.fullwave.estimate'] as (p: unknown) => any
+  client.on('pdn.fullwave.estimate', (p: unknown) => {
+    const e = answer(p), fine = e.presets[2]
+    if (!fine.fits) Object.assign(fine, { f_lo_hz: 2.88e9 }) // the demo board's Fine within 45 min
+    return e
+  })
+  await click('Estimate')
+  expect(button('Run').disabled).toBe(false) // the default, Standard
+  await act(async () => { fireEvent.click(radio('Fine')) })
+  expect(message().textContent).toBe('Fine cannot finish within 45 min: nothing would be left to compare. It needs about 107 min')
+  expect(button('Run').disabled).toBe(true)
+  expect(button('Run').title).toContain('time limit is too short')
+  await click('Use 107 min')
+  expect(client.last('pdn.fullwave.estimate').params).toEqual({ job_id: 'p1', mode: 'quick', time_limit_s: 6420 })
+  expect(radio('Fine').checked).toBe(true)
+  expect(button('Run').disabled).toBe(false)
+  expect(screen.queryByRole('button', { name: /^Use \d+ min/ })).toBeNull()
 })
 
 test('no default preselects nothing and shows why', async () => {
@@ -369,9 +396,12 @@ test('sign-off note uses the result\'s f_lo', async () => {
 })
 
 test('a legacy-model result needs the plane model', async () => {
-  await setup({ model: undefined })
+  const why = 'U4, the sign-off port, is not in the plane model (see the notes before): legacy lumped model used'
+  await setup({ model: undefined, warnings: [{ text: 'another note' }, { text: why }] })
   render(<StoreProvider store={store}><FullwavePanel r={store.getState().pdn.result!} /></StoreProvider>)
   expect(screen.getByText('Needs the plane model: the full-wave check compares with the 2D plane model')).toBeTruthy()
+  expect(screen.getByText(why)).toBeTruthy()
+  expect(screen.queryByText('another note')).toBeNull()
 })
 
 // ---- fix round 1: the check applied to the sign-off (spec §7.3, R23.5), the cancel and the locate --------------------

@@ -30,8 +30,8 @@ RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U2"},
         "sinks": [{"ref": "U1", "current_a": 2.0}], "port": {"ref": "U1"}}
 MCPS = 1000.0  # the probed speed (fixture `speed`): every preset's check of this board fits the default limit
 ROW_KEYS = {"preset", "validated", "cells", "steps", "runs", "cached_runs", "seconds", "fits", "capped", "f_lo_hz",
-            "note"}
-ESTIMATE_KEYS = {"job_id", "mode", "time_limit_s", "default", "why", "presets", "cells", "steps", "runs", "seconds",
+            "limit_s", "note"}
+ESTIMATE_KEYS = {"job_id", "mode", "time_limit_s", "f_top_hz", "default", "why", "presets", "cells", "steps", "runs", "seconds",
                  "f_lo_hz", "cached_runs"}
 RESULT_KEYS = {"fw_job_id", "job_id", "mode", "preset", "time_limit_s", "capped", "rung_down", "f_lo_hz", "f_top_hz",
                "ports", "runs", "cells", "r_t", "f", "z_fw", "comparison", "signoff", "validated", "used", "notes",
@@ -240,7 +240,7 @@ def test_estimate_default_null_requires_preset(fake, speed):
     """When no validated preset fits the limit, none is preselected (default null, why saying so, the top-level
     fields null): pdn.fullwave.run then needs a preset (-32602 naming why), and any preset may be run explicitly.
     pdn.fullwave.run without a preset and without an estimate of the same check is refused too."""
-    speed["mcps"] = 1e-3
+    speed["mcps"] = 0.05  # over the limit on every preset, with a band left to compare on Fast
     with Engine() as srv:
         job = _pdn(srv)
         err = _err(srv.m_pdn_fullwave_run, {"job_id": job, "mode": "quick"})
@@ -256,6 +256,26 @@ def test_estimate_default_null_requires_preset(fake, speed):
         assert r["preset"] == "fast" and r["mode"] == "quick"
         err = _err(srv.m_pdn_fullwave_run, {"job_id": job, "mode": "quick", "preset": "coarse"})
         assert err.code == INVALID_PARAMS and "preset" in err.message
+
+
+@pytest.mark.parametrize("mode", ["quick", "full"])
+def test_a_limit_that_leaves_nothing_to_compare_is_refused_before_the_runs(fake, speed, mode):
+    """A check so slow that its limit stops it with no band left to compare ran out the whole limit and then failed as
+    "diverged". It is refused before any run, naming the limit it needs (the row's limit_s), and fits within that."""
+    speed["mcps"] = 1e-4
+    with Engine() as srv:
+        job = _pdn(srv)
+        e = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": mode})
+        row = e["presets"][0]
+        assert not row["fits"] and (row["f_lo_hz"] is None or row["f_lo_hz"] >= e["f_top_hz"])
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": mode, "preset": "fast"})["fw_job_id"]
+        err = _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw})
+        assert err.code == rpc.FULLWAVE_ERROR
+        assert "time limit of 45 min is too short" in err.message and f"about {row['limit_s'] / 60:.0f} min" in err.message
+        more = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": mode, "time_limit_s": row["limit_s"]})
+        assert more["presets"][0]["fits"]
+        less = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": mode, "time_limit_s": 0.9 * row["limit_s"]})
+        assert not less["presets"][0]["fits"]  # not padded out of proportion either
 
 
 # ---- pdn.fullwave.run / result / cancel ------------------------------------------------------------------------

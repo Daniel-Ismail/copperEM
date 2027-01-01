@@ -740,6 +740,8 @@ export interface FullwaveEstimateRow {
   capped: boolean
   /** the lowest frequency the check is trusted at within the limit; `null` when none is reachable */
   f_lo_hz: number | null
+  /** the time limit (s, whole minutes) within which the check runs to its end */
+  limit_s: number
   /** why the row stands on each run's bound instead of a predicted ring-down; `null` otherwise */
   note: string | null
 }
@@ -752,6 +754,8 @@ export interface FullwaveEstimate {
   job_id: string
   mode: FullwaveMode
   time_limit_s: number
+  /** the top of the band compared: a check valid only from there up (or nowhere) has nothing to compare */
+  f_top_hz: number
   /** the preset preselected: the finest validated one that fits; `null` when none fits (nothing preselected) */
   default: FullwavePreset | null
   /** names the default, or says why there is none */

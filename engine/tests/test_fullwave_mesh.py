@@ -91,7 +91,7 @@ def test_cell_cap_message():
     mesh = build_mesh(m, F_TOP)
     cells = len(mesh.x) * len(mesh.y) * len(mesh.z)
     assert mesh.cells == cells
-    with pytest.raises(FullwaveError, match="pick a region or a coarser mesh") as err:
+    with pytest.raises(FullwaveError, match="the board is too large for it") as err:
         build_mesh(m, F_TOP, cell_cap=cells - 1)
     assert f"{cells:,} cells" in str(err.value)
     assert re.search(r"cap", str(err.value))

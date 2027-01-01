@@ -48,7 +48,7 @@ from .pdn.decap_detect import mount_dicts
 from .pdn.fullwave import FullwaveError
 from .pdn.fullwave import runner as fw_runner
 from .pdn.fullwave.cache import FwCache
-from .pdn.fullwave.compare import FwResult, fw_result
+from .pdn.fullwave.compare import BAND_FMAX, FwResult, fw_result
 from .pdn.fullwave.csx import F_LO_RATIO
 from .pdn.fullwave.geometry import FwModel, build_fw_model
 from .pdn.fullwave.locate import OpenEms, bundled_path, is_bundled, locate_openems, remember_openems
@@ -107,6 +107,7 @@ SI_CANCELLED = 1009  # a signal integrity run stopped by si.cancel
 FW_F_TOP = 1e9  # Hz: the check's pulse top (the 2D sweep's default top); its runs bounded for f_lo f_top / F_LO_RATIO
 FINISH_S = 30.0  # s of a check's time limit kept for its comparison and sign-off after the runs (estimate and run):
 # a reserve, not enforced; the finishing work fits it (it evaluates the PDN job's cached plane model: test_perf.py)
+LIMIT_SPARE_S = 120.0  # s: in a row's limit_s beside the runs and FINISH_S: the check's model and its timing of openEMS
 FW_RUNS_MIN_S = 60.0  # s: the least time limit less FINISH_S a check is given (pdn.fullwave.estimate / run refuse
 # a shorter limit, naming FINISH_S + this): a run stopped at its deadline keeps its tail inside its share
 # (runner.tail_s(), 37 s) and its openEMS set-up (seconds on the presets), so a shorter one could not stop one run
@@ -1650,7 +1651,8 @@ class Server(Endpoint):
             while len(self.fw_defaults) > KEEP_DEFAULTS:
                 self.fw_defaults.popitem(last=False)
         top = next((r for r in rows if r["preset"] == default), None)
-        return {"job_id": job_id, "mode": mode, "time_limit_s": limit, "default": default, "why": why,
+        return {"job_id": job_id, "mode": mode, "time_limit_s": limit, "f_top_hz": _fw_band_top(job.spec),
+                "default": default, "why": why,
                 "presets": rows, **{k: None if top is None else top[k]
                                     for k in ("cells", "steps", "runs", "seconds", "f_lo_hz", "cached_runs")}}
 
@@ -1745,6 +1747,12 @@ class Server(Endpoint):
             est = fw_runner.estimate_check(exe, threads, st.m, st.mesh, st.s, fj.mode, load=st.load,
                                            zb=self._zb_2d(job, st.names)[0], time_limit_s=limit, cache=cache,
                                            started=started, cancel=fj.cancel)
+            top = _fw_band_top(job.spec)
+            if est.capped and est.f_lo >= top:  # the whole limit spent for an empty band (or half a pulse): not started
+                raise FullwaveError(f"the time limit of {fj.time_limit_s / 60:.4g} min is too short for this check on "
+                                    f"the {fj.preset} mesh: it would be stopped with nothing to compare below "
+                                    f"{top / 1e6:.4g} MHz; it needs about {_limit_needed(est) / 60:.0f} min, or a "
+                                    "coarser mesh")
             left = max(0.0, limit - (fw_runner._clock() - started))
             self._fw_progress(fj, phase="estimate", run=0, runs=len(excite), steps=est.steps,
                               eta_s=min(est.seconds, left))
@@ -2010,12 +2018,23 @@ def _json_safe(x):
     return x
 
 
+def _fw_band_top(spec: RailSpec) -> float:
+    """The top of the band a check of this rail is compared in, Hz (compare.compare: min(f_top, BAND_FMAX f_max))."""
+    return float(min(FW_F_TOP, BAND_FMAX * spec.fmax_hz))
+
+
+def _limit_needed(e: fw_runner.CheckEstimate) -> float:
+    """The time limit, s, in whole minutes, within which the estimated check runs to its end with its margin."""
+    return 60.0 * math.ceil((e.runs_need_s + FINISH_S + LIMIT_SPARE_S) / 60.0)
+
+
 def _estimate_row(e: fw_runner.CheckEstimate, note: str | None = None) -> dict:
     """pdn.fullwave.estimate's row of a preset (docs/rpc.md); f_lo_hz null when no frequency is reachable; note
     (null when none) what the row's numbers stand on when it is not the 2D model's prediction (_bound_note)."""
     return {"preset": e.preset, "validated": list(fullwave_validated(e.preset)), "cells": int(e.cells),
             "steps": int(e.steps), "runs": int(e.runs), "cached_runs": int(e.cached_runs), "seconds": float(e.seconds),
-            "fits": bool(e.fits), "capped": bool(e.capped), "f_lo_hz": _finite_or_none(e.f_lo), "note": note}
+            "fits": bool(e.fits), "capped": bool(e.capped), "f_lo_hz": _finite_or_none(e.f_lo),
+            "limit_s": _limit_needed(e), "note": note}
 
 
 def _bound_note(why: str) -> str:

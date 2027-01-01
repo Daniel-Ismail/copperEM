@@ -475,8 +475,8 @@ once built whole and its extra convergence refinement once built (a stop within 
 run of the rail), and a convergence check under way is waited for.
 
 `pdn.fullwave.estimate {job_id, mode, region_mm?, time_limit_s?}` (waits for the PDN job) estimates the check on each
-preset: a row `{preset, validated: [ok, reason], cells, steps, runs, cached_runs, seconds, fits, capped, f_lo_hz, note}`
-in `presets`, coarse to fine: `cells` its mesh's, `steps` per run (the longest: to the ring-down predicted from the 2D
+preset: a row `{preset, validated: [ok, reason], cells, steps, runs, cached_runs, seconds, fits, capped, f_lo_hz,
+limit_s, note}` in `presets`, coarse to fine: `cells` its mesh's, `steps` per run (the longest: to the ring-down predicted from the 2D
 model taken 1.2 x longer, as the full-wave may ring longer than the 2D model predicts (the demo board's records up to
 1.17 x, cases 6 and 7 shorter); at most the run's bound), `runs` 1 (quick) or one per port (full), `cached_runs` of them
 already in the engine's run cache (free: an earlier check of the same model, mesh, settings and openEMS; a quick check's
@@ -485,7 +485,9 @@ included; no margin), `fits` whether every run, 1.25 x its estimate, fits its sh
 (a run may be stopped by the limit), `f_lo_hz` the lowest frequency the check is trusted at within the limit (of each
 run's ring-down as the 2D model predicts it, without the 1.2 x, which is for the time only: the run may ring down that
 soon, and that f_lo is the higher; the time-capped one where a run may be capped; `null` when none is reachable; at or
-above `f_top` 1 GHz it leaves nothing to compare), `note` `null`, or why the row stands on each run's bound instead of a
+above the answer's `f_top_hz`, the lower of 1 GHz and 3 x the rail's `fmax_hz`, it leaves nothing to compare, and
+`pdn.fullwave.run` ends with 1007 before any run), `limit_s` the time limit (s, whole minutes) within which the check
+runs to its end with its margin, `note` `null`, or why the row stands on each run's bound instead of a
 predicted ring-down (`no ring-down predicted (<why>): each run's steps are its bound ...`: the PDN job's 2D model no
 longer cached, swept with direct solves, or without a full-wave port), `seconds` then an upper bound; `why` then says so
 too. A preset whose model or mesh is refused (e.g. a short its coarser mesh would make: pick a finer preset) is
